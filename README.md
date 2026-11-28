@@ -8,6 +8,8 @@ Nessun build: HTML + CSS + JavaScript puro. Dati e login su Firebase, hosting su
 - Frigo, freezer e dispense (mobili) con ripiani personalizzabili, dalle impostazioni
 - Più residenze per ogni utente (es. casa e casa al mare), ciascuna con i suoi dispositivi, cibi e spesa
 - Prodotti con quantità, unità, ripiano, tipologia, scadenza e note
+- Inserimento facilitato: l'app ricorda i prodotti già inseriti e propone nome, tipologia, posizione e scadenza abituale
+- Scadenza rapida con i pulsanti **+ Settimana** (7 giorni) e **+ Mese** (30 giorni); ogni tocco aggiunge altri giorni
 - Tipologie di alimenti (piatti pronti, carne, pesce, dolci, formaggi…) assegnabili a dispositivi diversi
 - Avvisi di scadenza dentro l'app (scaduti e in scadenza entro N giorni, configurabile)
 - Scorciatoia 🛒 sui prodotti scaduti: aggiunge alla spesa e, se vuoi, lo toglie dal frigo
@@ -37,7 +39,11 @@ Nessun build: HTML + CSS + JavaScript puro. Dati e login su Firebase, hosting su
 2. Vai in **Impostazioni → Condividi questa residenza** e copia il codice invito.
 3. Tua moglie accede dal suo telefono e sceglie **Entra con un codice**. Da lì vedete gli stessi dati in tempo reale.
 4. Altre case: da **Residenza** tocca **＋ Residenza** (o da Impostazioni) per crearne una nuova o entrare con un codice; le cambi con i pulsanti in alto.
-5. Sul telefono: menu del browser → **Aggiungi a schermata Home** per installarla.
+5. Installazione, dove vuoi usarla:
+   - **iPhone**: apri il sito in Safari → Condividi → **Aggiungi alla schermata Home**.
+   - **Android**: Chrome → menu ⋮ → **Installa app** (o Aggiungi a schermata Home).
+   - **PC**: dal browser usa l'icona di installazione nella barra degli indirizzi, oppure apri il sito direttamente: su schermi larghi il menu passa a sinistra.
+   - Se sull'iPhone l'accesso con Google non parte dall'app installata, usa email e password (o accedi una volta da Safari).
 
 ## Struttura dei dati (Firestore)
 

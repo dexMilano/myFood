@@ -17,6 +17,10 @@ function daysLeft(iso) {
   const [y, m, d] = iso.split('-').map(Number);
   return Math.round((new Date(y, m - 1, d) - today0()) / 86400000);
 }
+const isoOf = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const parseISO = (iso) => { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d); };
+const nz = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+const keyOf = (name) => nz(name).replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 80);
 const fmtDate = (iso) => (iso ? iso.split('-').reverse().join('/') : '');
 
 let toastTimer;
@@ -179,6 +183,7 @@ function viewAuth() {
     <div class="logo">🧊</div><h1>Frigo &amp; Freezer</h1>
     <p class="lead">Scadenze, ripiani e spesa, condivisi in famiglia.</p>
     <button class="btn google block" data-action="google">Continua con Google</button>
+    ${navigator.standalone ? '<p class="muted small-text center" style="margin:8px 0 0">Se l\'accesso con Google non si apre, usa email e password.</p>' : ''}
     <div class="divider">oppure con email</div>
     <form data-form="auth">
       ${reg ? `<div class="field"><label for="a-name">Nome</label><input id="a-name" type="text" name="displayName" autocomplete="name" required></div>` : ''}
@@ -235,7 +240,7 @@ function viewMain() {
       <span class="ico">${ico}</span>${label}${badge ? `<span class="badge">${badge}</span>` : ''}</button>`;
   const pendingShop = state.shopping.filter((s) => !s.done).length;
   return `<div class="shell">
-    <div class="topbar"><div><h1>${titles[state.view]}</h1><div class="sub">${esc(state.family.name)}</div></div></div>
+    ${topbar(titles[state.view])}
     ${body}
   </div>
   ${(state.view === 'home' || state.view === 'storage') && state.devices.length ? '<button class="fab" data-action="item-new" aria-label="Aggiungi prodotto">+</button>' : ''}
@@ -245,6 +250,16 @@ function viewMain() {
     ${nav('shopping', '🛒', 'Spesa', pendingShop || '')}
     ${nav('settings', '⚙️', 'Impostazioni')}
   </div></nav>`;
+}
+
+function topbar(defaultTitle) {
+  let kicker = '', title = defaultTitle, sub = state.family.name;
+  if (state.view === 'home') { kicker = 'Residenza'; title = state.family.name; sub = ''; }
+  if (state.view === 'storage') {
+    const dev = devById(state.deviceId);
+    kicker = `Magazzino · ${state.family.name}`; title = dev ? `${devIcon(dev)} ${dev.name}` : 'Magazzino'; sub = '';
+  }
+  return `<div class="topbar"><div>${kicker ? `<div class="kicker">${esc(kicker)}</div>` : ''}<h1>${esc(title)}</h1>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div></div>`;
 }
 
 function expiryPill(it) {
@@ -301,7 +316,7 @@ function viewHome() {
       <button class="chip small" data-action="home-new">＋ Residenza</button></div>`;
   return `${homeChips}
     <div class="section-head"><h2>Dispositivi</h2><button class="btn small secondary" data-action="home-settings">⚙️ Gestisci residenza</button></div>
-    ${perDevice || '<div class="empty">Nessun frigo, freezer o dispensa: aggiungili da “Gestisci residenza”.</div>'}
+    ${perDevice ? `<div class="dev-grid">${perDevice}</div>` : '<div class="empty">Nessun frigo, freezer o dispensa: aggiungili da “Gestisci residenza”.</div>'}
     ${block('Scaduti', expired)}${block('In scadenza', soon)}
     ${!expired.length && !soon.length ? '<div class="empty">✅ Niente da consumare con urgenza.</div>' : ''}`;
 }
@@ -406,22 +421,96 @@ function viewSettings() {
 function openModal(html) { $modal.innerHTML = `<div class="overlay"><div class="modal" role="dialog" aria-modal="true">${html}</div></div>`; }
 function closeModal() { $modal.innerHTML = ''; }
 
+// Prodotti già inseriti in passato (memoria della residenza + prodotti presenti)
+function knownProducts() {
+  const map = new Map();
+  Object.values(state.family?.catalog || {}).forEach((e) => map.set(keyOf(e.name), e));
+  state.items.forEach((it) => {
+    const k = keyOf(it.name);
+    if (k && !map.has(k)) map.set(k, { name: it.name, qty: it.qty, unit: it.unit, categoryId: it.categoryId, deviceId: it.deviceId, shelfId: it.shelfId, uses: 1, last: 0 });
+  });
+  return [...map.values()];
+}
+
+function suggestionsFor(q) {
+  const n = nz(q);
+  const list = knownProducts().filter((e) => !n || nz(e.name).includes(n));
+  const rank = (e) => (n && nz(e.name).startsWith(n) ? 1 : 0);
+  return list.sort((a, b) => rank(b) - rank(a) || (b.uses || 0) - (a.uses || 0) || (b.last || 0) - (a.last || 0)).slice(0, 8);
+}
+
+function renderSuggestions() {
+  const box = document.getElementById('sugg');
+  const form = $modal.querySelector('form[data-form=item]');
+  if (!box || !form || form.dataset.id) return;
+  const q = form.querySelector('[name=name]').value;
+  const list = suggestionsFor(q).filter((e) => nz(e.name) !== nz(q));
+  box.innerHTML = list.length
+    ? `<div class="muted small-text" style="width:100%">${q.trim() ? 'Hai già inserito:' : 'Usati spesso:'}</div>` + list.map((e) =>
+      `<button type="button" class="chip small" data-action="sugg" data-key="${esc(keyOf(e.name))}">${esc(catById(e.categoryId)?.emoji || '🍽️')} ${esc(e.name)}</button>`).join('')
+    : '';
+}
+
+function applySuggestion(key) {
+  const e = knownProducts().find((x) => keyOf(x.name) === key);
+  const form = $modal.querySelector('form[data-form=item]');
+  if (!e || !form) return;
+  form.querySelector('[name=name]').value = e.name;
+  if (e.qty) form.querySelector('[name=qty]').value = e.qty;
+  if (e.unit) form.querySelector('[name=unit]').value = e.unit;
+  if (e.deviceId && devById(e.deviceId)) form.querySelector('[name=deviceId]').value = e.deviceId;
+  fillItemSelects(form, e.shelfId, e.categoryId);
+  const exp = form.querySelector('[name=expiry]');
+  if (e.lifeDays && !exp.value) { const d = today0(); d.setDate(d.getDate() + e.lifeDays); exp.value = isoOf(d); }
+  updateExpHint();
+  renderSuggestions();
+}
+
+function updateExpHint() {
+  const f = document.getElementById('i-exp'), h = document.getElementById('exp-hint');
+  if (!f || !h) return;
+  const d = daysLeft(f.value);
+  h.textContent = d === null ? '' : d < 0 ? `Già scaduto da ${-d} g` : d === 0 ? 'Scade oggi' : d === 1 ? 'Scade domani' : `Tra ${d} giorni`;
+}
+
+async function rememberProduct(data) {
+  const k = keyOf(data.name);
+  if (!k) return;
+  const prev = state.family?.catalog?.[k];
+  const days = data.expiry ? daysLeft(data.expiry) : null;
+  const entry = {
+    name: data.name, qty: data.qty, unit: data.unit, categoryId: data.categoryId, deviceId: data.deviceId, shelfId: data.shelfId,
+    lifeDays: days !== null && days > 0 ? days : (prev?.lifeDays ?? null), uses: (prev?.uses || 0) + 1, last: Date.now()
+  };
+  try { await fb.updateDoc(fb.doc(db, 'families', fid()), { [`catalog.${k}`]: entry }); } catch (e) { console.warn('Memoria prodotti non aggiornata', e); }
+}
+
 function itemModal(item = {}, opts = {}) {
   const isNew = !item.id;
   const devId = item.deviceId || (devById(state.deviceId) ? state.deviceId : state.devices[0]?.id);
   openModal(`<h2>${isNew ? 'Nuovo prodotto' : 'Modifica prodotto'}</h2>
     <form data-form="item" data-id="${esc(item.id || '')}" data-from-shop="${esc(opts.fromShopId || '')}">
-      <div class="field"><label for="i-name">Nome</label><input id="i-name" type="text" name="name" value="${esc(item.name || '')}" required autocomplete="off"></div>
       <div class="row">
-        <div class="field"><label for="i-qty">Quantità</label><input id="i-qty" type="number" name="qty" min="0" step="any" value="${esc(item.qty ?? 1)}"></div>
+        <div class="field" style="flex:3"><label for="i-name">Nome</label><input id="i-name" type="text" name="name" value="${esc(item.name || '')}" required autocomplete="off" ${isNew ? 'autofocus' : ''}></div>
+        <div class="field" style="flex:2"><label for="i-cat">Tipologia</label><select id="i-cat" name="categoryId"></select></div>
+      </div>
+      <div id="sugg" class="chips sugg"></div>
+      <div class="row">
+        <div class="field"><label for="i-qty">Quantità</label><input id="i-qty" type="number" name="qty" min="0" step="any" inputmode="decimal" value="${esc(item.qty ?? 1)}"></div>
         <div class="field"><label for="i-unit">Unità</label><select id="i-unit" name="unit">${UNITS.map((u) => `<option ${u === (item.unit || 'pz') ? 'selected' : ''}>${u}</option>`).join('')}</select></div>
       </div>
-      <div class="field"><label for="i-dev">Dove</label><select id="i-dev" name="deviceId">${state.devices.map((d) => `<option value="${esc(d.id)}" ${d.id === devId ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select></div>
       <div class="row">
+        <div class="field"><label for="i-dev">Dove</label><select id="i-dev" name="deviceId">${state.devices.map((d) => `<option value="${esc(d.id)}" ${d.id === devId ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select></div>
         <div class="field"><label for="i-shelf">Ripiano</label><select id="i-shelf" name="shelfId"></select></div>
-        <div class="field"><label for="i-cat">Tipologia</label><select id="i-cat" name="categoryId"></select></div>
       </div>
-      <div class="field"><label for="i-exp">Scadenza</label><input id="i-exp" type="date" name="expiry" value="${esc(item.expiry || '')}"></div>
+      <div class="field"><label for="i-exp">Scadenza</label>
+        <input id="i-exp" type="date" name="expiry" value="${esc(item.expiry || '')}">
+        <div class="btns exp-btns">
+          <button type="button" class="btn small secondary" data-action="exp-add" data-days="7">+ Settimana</button>
+          <button type="button" class="btn small secondary" data-action="exp-add" data-days="30">+ Mese</button>
+          <button type="button" class="btn small ghost" data-action="exp-clear">Azzera</button>
+          <span id="exp-hint" class="muted small-text"></span>
+        </div></div>
       <div class="field"><label for="i-notes">Note</label><textarea id="i-notes" name="notes" rows="2">${esc(item.notes || '')}</textarea></div>
       <div class="btns">
         <button class="btn" style="flex:2">Salva</button>
@@ -432,6 +521,8 @@ function itemModal(item = {}, opts = {}) {
         <button type="button" class="btn danger" data-action="item-delete" data-id="${esc(item.id)}">Elimina</button></div>`}
     </form>`);
   fillItemSelects($modal.querySelector('form'), item.shelfId, item.categoryId);
+  updateExpHint();
+  renderSuggestions();
 }
 
 function fillItemSelects(form, selShelf, selCat) {
@@ -579,11 +670,24 @@ async function onClick(e) {
       case 'google':
         state.authErr = '';
         try { await fb.signInWithPopup(auth, new fb.GoogleAuthProvider()); }
-        catch (err) { if (err.code !== 'auth/popup-closed-by-user' && err.code !== 'auth/cancelled-popup-request') { state.authErr = authError(err); render(); } }
+        catch (err) {
+          if (err.code === 'auth/popup-blocked' || err.code === 'auth/operation-not-supported-in-this-environment') {
+            try { await fb.signInWithRedirect(auth, new fb.GoogleAuthProvider()); return; } catch (e2) { err = e2; }
+          }
+          if (err.code !== 'auth/popup-closed-by-user' && err.code !== 'auth/cancelled-popup-request') { state.authErr = authError(err); render(); }
+        }
         break;
       case 'auth-toggle': state.authMode = state.authMode === 'login' ? 'register' : 'login'; state.authErr = ''; render(); break;
       case 'logout': await fb.signOut(auth); break;
 
+      case 'sugg': applySuggestion(el.dataset.key); break;
+      case 'exp-add': {
+        const f = document.getElementById('i-exp');
+        const d = f.value ? parseISO(f.value) : today0();
+        d.setDate(d.getDate() + Number(el.dataset.days));
+        f.value = isoOf(d); updateExpHint(); break;
+      }
+      case 'exp-clear': document.getElementById('i-exp').value = ''; updateExpHint(); break;
       case 'home-new': homeModal(); break;
       case 'home-settings': state.view = 'homesettings'; render(); window.scrollTo(0, 0); break;
       case 'back-home': state.view = 'home'; render(); window.scrollTo(0, 0); break;
@@ -682,6 +786,7 @@ async function onSubmit(e) {
         if (id) await fb.updateDoc(fb.doc(col('items'), id), data);
         else {
           await fb.addDoc(col('items'), { ...data, addedBy: userLabel(), createdAt: fb.serverTimestamp() });
+          await rememberProduct(data);
           if (form.dataset.fromShop) await fb.deleteDoc(fb.doc(col('shopping'), form.dataset.fromShop));
         }
         state.deviceId = data.deviceId;
@@ -708,10 +813,12 @@ async function onSubmit(e) {
 function onInput(e) {
   const t = e.target;
   if (t.id === 'search') { state.search = t.value; render(); }
+  if (t.id === 'i-name') renderSuggestions();
 }
 
 async function onChange(e) {
   const t = e.target;
+  if (t.id === 'i-exp') { updateExpHint(); return; }
   if (t.id === 'catfilter') { state.catFilter = t.value; render(); return; }
   if (t.id === 'homename') {
     const v = t.value.trim();

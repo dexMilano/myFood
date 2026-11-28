@@ -1,7 +1,7 @@
 // Inizializzazione Firebase (SDK modulare da CDN, nessun build necessario)
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
 import {
-  getAuth, onAuthStateChanged, signInWithPopup, GoogleAuthProvider,
+  getAuth, onAuthStateChanged, signInWithPopup, signInWithRedirect, GoogleAuthProvider,
   signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, updateProfile
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
 import {
@@ -25,7 +25,7 @@ if (configured) {
 
 export {
   auth, db,
-  onAuthStateChanged, signInWithPopup, GoogleAuthProvider,
+  onAuthStateChanged, signInWithPopup, signInWithRedirect, GoogleAuthProvider,
   signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, updateProfile,
   doc, collection, getDoc, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot,
   writeBatch, serverTimestamp, query, where, getDocs, arrayUnion, arrayRemove
