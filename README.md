@@ -47,6 +47,17 @@ Nessun build: HTML + CSS + JavaScript puro. Dati e login su Firebase, hosting su
    - **PC**: dal browser usa l'icona di installazione nella barra degli indirizzi, oppure apri il sito direttamente: su schermi larghi il menu passa a sinistra.
    - Se sull'iPhone l'accesso con Google non parte dall'app installata, usa email e password (o accedi una volta da Safari).
 
+## Protezione con App Check (consigliata)
+
+App Check verifica che le richieste a Firestore e Auth arrivino davvero dalla tua app e non da script di estranei.
+
+1. Google Cloud → **Fraud Defense**: crea una chiave reCAPTCHA Enterprise **web, basata su punteggio**, con dominio `TUOUTENTE.github.io`.
+2. Firebase → **Sicurezza → App Check → App**: registra l'app web con il provider *reCAPTCHA Enterprise* e l'ID della chiave.
+3. Metti l'ID della chiave in `appCheckSiteKey` dentro `js/firebase-config.js` (è pubblico) e pubblica il sito.
+4. Ricarica l'app (Ctrl+F5), controlla in App Check che le richieste siano **verificate** e solo allora premi **Applica** su Cloud Firestore.
+
+In locale (`localhost`) l'app stampa in console un token di debug: registralo in App Check → Gestisci token di debug.
+
 ## Struttura dei dati (Firestore)
 
 ```
