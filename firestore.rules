@@ -1,0 +1,37 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // L'utente appartiene a una famiglia se il suo documento users/{uid} la indica.
+    function isMember(familyId) {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.familyId == familyId;
+    }
+
+    // Profilo utente: si può scrivere solo se si conosce il codice invito della famiglia scelta.
+    match /users/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && get(/databases/$(database)/documents/families/$(request.resource.data.familyId)).data.inviteCode
+           == request.resource.data.joinCode;
+    }
+
+    // Codici invito: si legge solo un codice alla volta (get), mai l'elenco.
+    match /invites/{code} {
+      allow get: if request.auth != null;
+      allow create: if request.auth != null
+        && get(/databases/$(database)/documents/families/$(request.resource.data.familyId)).data.ownerUid == request.auth.uid;
+    }
+
+    match /families/{familyId} {
+      allow create: if request.auth != null && request.resource.data.ownerUid == request.auth.uid;
+      allow read, update: if isMember(familyId);
+
+      // devices, categories, items, shopping
+      match /{sub}/{docId} {
+        allow read, write: if isMember(familyId);
+      }
+    }
+  }
+}
