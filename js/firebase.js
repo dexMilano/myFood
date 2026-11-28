@@ -7,7 +7,7 @@ import {
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   doc, collection, getDoc, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot,
-  writeBatch, serverTimestamp, query, where, getDocs
+  writeBatch, serverTimestamp, query, where, getDocs, arrayUnion, arrayRemove
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
 import { firebaseConfig } from './firebase-config.js';
 
@@ -28,5 +28,5 @@ export {
   onAuthStateChanged, signInWithPopup, GoogleAuthProvider,
   signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, updateProfile,
   doc, collection, getDoc, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot,
-  writeBatch, serverTimestamp, query, where, getDocs
+  writeBatch, serverTimestamp, query, where, getDocs, arrayUnion, arrayRemove
 };

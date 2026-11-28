@@ -29,7 +29,8 @@ function toast(msg) {
 
 /* ------------------------------------------------------------------ state */
 const state = {
-  user: null, userDoc: undefined, family: null,
+  user: null, userDoc: undefined, homeInfo: {}, currentHomeId: null, wantHome: null,
+  get family() { return this.homeInfo[this.currentHomeId] || null; },
   devices: [], categories: [], items: [], shopping: [],
   view: 'home', deviceId: null, search: '', catFilter: '',
   authMode: 'login', authErr: '', busy: false, onbErr: ''
@@ -38,58 +39,111 @@ let unsubs = [];       // listener dei dati della famiglia
 let unsubUser = null;  // listener del documento utente
 let subscribedFid = null;
 
-const fid = () => state.userDoc?.familyId;
+const fid = () => state.currentHomeId;
 const col = (name) => fb.collection(db, 'families', fid(), name);
 const devById = (id) => state.devices.find((d) => d.id === id);
 const catById = (id) => state.categories.find((c) => c.id === id);
 const warnDays = () => Number(state.family?.warnDays ?? 3);
 const userLabel = () => state.user?.displayName || (state.user?.email || '').split('@')[0] || 'Utente';
+const DEV = { fridge: { icon: '🧊', label: 'Frigo' }, freezer: { icon: '❄️', label: 'Freezer' }, pantry: { icon: '🗄️', label: 'Dispensa' } };
+const devIcon = (d) => (DEV[d.type] || DEV.fridge).icon;
+const devLabel = (d) => (DEV[d.type] || DEV.fridge).label;
 const catsForDevice = (devId) => state.categories.filter((c) => !c.deviceIds?.length || c.deviceIds.includes(devId));
 
 /* ------------------------------------------------------------------- boot */
+let homeUnsubs = {};   // listener dei documenti delle residenze dell'utente
+let migrating = false;
+const store = {
+  get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* ignora */ } }
+};
+
 function boot() {
   if (!fb.configured) { render(); return; }
   fb.onAuthStateChanged(auth, (user) => {
     state.user = user;
     stopAll();
     state.userDoc = undefined;
-    if (!user) { render(); return; }
     render();
-    unsubUser = fb.onSnapshot(fb.doc(db, 'users', user.uid), (snap) => {
+    if (!user) return;
+    unsubUser = fb.onSnapshot(fb.doc(db, 'users', user.uid), { includeMetadataChanges: true }, (snap) => {
       if (snap.metadata.hasPendingWrites) return; // aspetta la conferma del server
       state.userDoc = snap.exists() ? snap.data() : null;
-      if (state.userDoc?.familyId) subscribeFamily(state.userDoc.familyId);
+      syncHomes();
       render();
     }, (err) => { console.error(err); toast('Errore di accesso ai dati'); });
   });
 }
 
-function stopAll() {
+function stopData() {
   unsubs.forEach((u) => u());
   unsubs = [];
-  if (unsubUser) { unsubUser(); unsubUser = null; }
   subscribedFid = null;
-  Object.assign(state, { family: null, devices: [], categories: [], items: [], shopping: [], deviceId: null });
+  Object.assign(state, { devices: [], categories: [], items: [], shopping: [], deviceId: null, search: '', catFilter: '' });
 }
 
-function subscribeFamily(familyId) {
-  if (subscribedFid === familyId) return;
+function stopAll() {
+  stopData();
+  Object.values(homeUnsubs).forEach((u) => u());
+  homeUnsubs = {};
+  if (unsubUser) { unsubUser(); unsubUser = null; }
+  Object.assign(state, { homeInfo: {}, currentHomeId: null, wantHome: null });
+}
+
+// Allinea i listener alle residenze elencate nel profilo dell'utente
+function syncHomes() {
+  const d = state.userDoc || {};
+  if (!d.homes && d.familyId) { migrateLegacy(d); return; }
+  const ids = d.homes || [];
+  Object.keys(homeUnsubs).filter((id) => !ids.includes(id)).forEach((id) => {
+    homeUnsubs[id](); delete homeUnsubs[id]; delete state.homeInfo[id];
+  });
+  ids.filter((id) => !homeUnsubs[id]).forEach((id) => {
+    homeUnsubs[id] = fb.onSnapshot(fb.doc(db, 'families', id), (snap) => {
+      if (snap.exists()) state.homeInfo[id] = { id, ...snap.data() }; else delete state.homeInfo[id];
+      render();
+    }, (e) => { console.error(e); delete state.homeInfo[id]; render(); });
+  });
+  let cur = state.currentHomeId;
+  if (state.wantHome && ids.includes(state.wantHome)) { cur = state.wantHome; state.wantHome = null; }
+  else if (!ids.includes(cur)) { const saved = store.get('homeId'); cur = ids.includes(saved) ? saved : (ids[0] || null); }
+  setCurrent(cur);
+}
+
+function setCurrent(id) {
+  if (id === state.currentHomeId && (id === null || subscribedFid === id)) return;
+  stopData();
+  state.currentHomeId = id;
+  if (id) { store.set('homeId', id); subscribeData(id); }
+}
+
+function subscribeData(familyId) {
   subscribedFid = familyId;
-  unsubs.forEach((u) => u());
-  unsubs = [];
   const err = (e) => { console.error(e); toast('Errore nel caricamento dei dati'); };
   const listen = (name, key, sorter) => fb.onSnapshot(fb.collection(db, 'families', familyId, name), (snap) => {
+    if (subscribedFid !== familyId) return;
     state[key] = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     if (sorter) state[key].sort(sorter);
     render();
   }, err);
   unsubs.push(
-    fb.onSnapshot(fb.doc(db, 'families', familyId), (s) => { state.family = s.exists() ? { id: s.id, ...s.data() } : null; render(); }, err),
     listen('devices', 'devices', (a, b) => (a.order ?? 0) - (b.order ?? 0)),
     listen('categories', 'categories', (a, b) => a.name.localeCompare(b.name, 'it')),
     listen('items', 'items'),
     listen('shopping', 'shopping', (a, b) => (a.createdAt?.seconds ?? 9e9) - (b.createdAt?.seconds ?? 9e9))
   );
+}
+
+// Account creati con la prima versione: una sola famiglia in users/{uid}.familyId
+async function migrateLegacy(d) {
+  if (migrating) return;
+  migrating = true;
+  try {
+    const uid = state.user.uid;
+    await fb.setDoc(fb.doc(db, 'families', d.familyId, 'members', uid), { uid, joinCode: d.joinCode || '', displayName: userLabel() });
+    await fb.setDoc(fb.doc(db, 'users', uid), { homes: fb.arrayUnion(d.familyId) }, { merge: true });
+  } catch (e) { console.error(e); toast('Aggiornamento account non riuscito'); }
+  migrating = false;
 }
 
 /* ----------------------------------------------------------------- render */
@@ -100,9 +154,9 @@ function render() {
 
   if (!fb.configured) $app.innerHTML = viewSetup();
   else if (!state.user) $app.innerHTML = viewAuth();
-  else if (state.userDoc === undefined) $app.innerHTML = '<p class="loading">Caricamento…</p>';
-  else if (!state.userDoc?.familyId) $app.innerHTML = viewOnboarding();
-  else if (!state.family) $app.innerHTML = '<p class="loading">Caricamento famiglia…</p>';
+  else if (state.userDoc === undefined || (state.userDoc?.familyId && !state.userDoc?.homes)) $app.innerHTML = '<p class="loading">Caricamento…</p>';
+  else if (!state.userDoc?.homes?.length) $app.innerHTML = viewOnboarding();
+  else if (!state.family) $app.innerHTML = '<p class="loading">Caricamento residenza…</p>';
   else $app.innerHTML = viewMain();
 
   window.scrollTo(0, scrollY);
@@ -137,16 +191,12 @@ function viewAuth() {
   </div>`;
 }
 
-function viewOnboarding() {
-  return `<div class="auth">
-    <div class="logo">🏠</div><h1>La tua famiglia</h1>
-    <p class="lead">Ciao ${esc(userLabel())}! Crea la famiglia oppure entra in quella esistente con il codice invito.</p>
-    <div class="err">${esc(state.onbErr)}</div>
-    <div class="card">
-      <h3>Crea una nuova famiglia</h3>
+function homeForms() {
+  return `<div class="card">
+      <h3>Crea una nuova residenza</h3>
       <form data-form="create-family" style="margin-top:10px">
-        <div class="field"><label for="f-name">Nome famiglia</label><input id="f-name" type="text" name="name" value="Casa nostra" required></div>
-        <button class="btn block" ${state.busy ? 'disabled' : ''}>Crea (frigo e freezer pronti)</button>
+        <div class="field"><label for="f-name">Nome (es. Casa, Casa al mare)</label><input id="f-name" type="text" name="name" value="${state.userDoc?.homes?.length ? '' : 'Casa nostra'}" required></div>
+        <button class="btn block" ${state.busy ? 'disabled' : ''}>Crea (frigo, freezer e dispensa pronti)</button>
       </form>
     </div>
     <div class="card">
@@ -155,7 +205,15 @@ function viewOnboarding() {
         <div class="field"><label for="j-code">Codice invito</label><input id="j-code" type="text" name="code" maxlength="8" autocapitalize="characters" placeholder="ABC123" required></div>
         <button class="btn secondary block" ${state.busy ? 'disabled' : ''}>Entra</button>
       </form>
-    </div>
+    </div>`;
+}
+
+function viewOnboarding() {
+  return `<div class="auth">
+    <div class="logo">🏠</div><h1>La tua residenza</h1>
+    <p class="lead">Ciao ${esc(userLabel())}! Crea la tua prima residenza oppure entra in una esistente con il codice invito.</p>
+    <div class="err">${esc(state.onbErr)}</div>
+    ${homeForms()}
     <p class="center"><button class="btn ghost" data-action="logout">Esci</button></p>
   </div>`;
 }
@@ -171,9 +229,9 @@ function alertItems() {
 
 function viewMain() {
   const { expired } = alertItems();
-  const titles = { home: 'Panoramica', storage: 'Frigo e freezer', shopping: 'Lista della spesa', settings: 'Impostazioni' };
-  const body = { home: viewHome, storage: viewStorage, shopping: viewShopping, settings: viewSettings }[state.view]();
-  const nav = (v, ico, label, badge) => `<button class="${state.view === v ? 'active' : ''}" data-nav="${v}">
+  const titles = { home: 'Residenza', homesettings: 'Gestione residenza', storage: 'Magazzino', shopping: 'Lista della spesa', settings: 'Impostazioni' };
+  const body = { home: viewHome, homesettings: viewHomeSettings, storage: viewStorage, shopping: viewShopping, settings: viewSettings }[state.view]();
+  const nav = (v, ico, label, badge) => `<button class="${state.view === v || (v === 'home' && state.view === 'homesettings') ? 'active' : ''}" data-nav="${v}">
       <span class="ico">${ico}</span>${label}${badge ? `<span class="badge">${badge}</span>` : ''}</button>`;
   const pendingShop = state.shopping.filter((s) => !s.done).length;
   return `<div class="shell">
@@ -182,8 +240,8 @@ function viewMain() {
   </div>
   ${(state.view === 'home' || state.view === 'storage') && state.devices.length ? '<button class="fab" data-action="item-new" aria-label="Aggiungi prodotto">+</button>' : ''}
   <nav class="nav"><div class="nav-inner">
-    ${nav('home', '🏠', 'Home', expired.length || '')}
-    ${nav('storage', '🧊', 'Dispensa')}
+    ${nav('home', '🏠', 'Residenza', expired.length || '')}
+    ${nav('storage', '📦', 'Magazzino')}
     ${nav('shopping', '🛒', 'Spesa', pendingShop || '')}
     ${nav('settings', '⚙️', 'Impostazioni')}
   </div></nav>`;
@@ -224,22 +282,32 @@ function viewHome() {
   const { expired, soon } = alertItems();
   const block = (title, list) => list.length
     ? `<div class="section-title">${title}</div><div class="shelf-box" style="border-left-color:${title.startsWith('Scad') ? 'var(--bad)' : 'var(--warn)'}">${list.map((i) => itemRow(i, true)).join('')}</div>` : '';
+  const w = warnDays();
   const perDevice = state.devices.map((d) => {
-    const n = state.items.filter((i) => i.deviceId === d.id).length;
-    return `<div class="stat" data-action="goto-device" data-id="${esc(d.id)}" style="cursor:pointer"><b>${d.type === 'freezer' ? '❄️' : '🧊'} ${n}</b><span>${esc(d.name)}</span></div>`;
+    const its = state.items.filter((i) => i.deviceId === d.id);
+    const days = its.map((i) => daysLeft(i.expiry)).filter((x) => x !== null);
+    const nExp = days.filter((x) => x < 0).length;
+    const nSoon = days.filter((x) => x >= 0 && x <= w).length;
+    return `<div class="card dev-card" data-action="goto-device" data-id="${esc(d.id)}">
+      <div class="dev-head"><span class="dev-ico">${devIcon(d)}</span><b>${esc(d.name)}</b><span class="muted small-text">${devLabel(d)}</span></div>
+      <div class="dev-stats">
+        <div><b>${its.length}</b><span>prodotti</span></div>
+        <div class="${nSoon ? 'warn' : ''}"><b>${nSoon}</b><span>in scadenza</span></div>
+        <div class="${nExp ? 'bad' : ''}"><b>${nExp}</b><span>scaduti</span></div>
+      </div></div>`;
   }).join('');
-  return `<div class="stats">
-      <div class="stat bad"><b>${expired.length}</b><span>scaduti</span></div>
-      <div class="stat warn"><b>${soon.length}</b><span>in scadenza (≤ ${warnDays()} g)</span></div>
-      <div class="stat"><b>${state.items.length}</b><span>prodotti totali</span></div>
-    </div>
-    ${perDevice ? `<div class="stats" style="grid-template-columns:repeat(${Math.min(state.devices.length, 3)},1fr)">${perDevice}</div>` : ''}
+  const homeChips = `<div class="chips">${(state.userDoc?.homes || []).map((id) =>
+      `<button class="chip ${id === state.currentHomeId ? 'active' : ''}" data-action="home-switch" data-id="${esc(id)}">🏠 ${esc(state.homeInfo[id]?.name || '…')}</button>`).join('')}
+      <button class="chip small" data-action="home-new">＋ Residenza</button></div>`;
+  return `${homeChips}
+    <div class="section-head"><h2>Dispositivi</h2><button class="btn small secondary" data-action="home-settings">⚙️ Gestisci residenza</button></div>
+    ${perDevice || '<div class="empty">Nessun frigo, freezer o dispensa: aggiungili da “Gestisci residenza”.</div>'}
     ${block('Scaduti', expired)}${block('In scadenza', soon)}
     ${!expired.length && !soon.length ? '<div class="empty">✅ Niente da consumare con urgenza.</div>' : ''}`;
 }
 
 function viewStorage() {
-  if (!state.devices.length) return '<div class="empty">Nessun dispositivo. Aggiungine uno da Impostazioni.</div>';
+  if (!state.devices.length) return '<div class="empty">Nessun frigo, freezer o dispensa. Aggiungine uno da Residenza → Gestisci residenza.</div>';
   if (!devById(state.deviceId)) state.deviceId = state.devices[0].id;
   const dev = devById(state.deviceId);
   const q = state.search.trim().toLowerCase();
@@ -255,13 +323,13 @@ function viewStorage() {
   const loose = items.filter((i) => !shelfIds.has(i.shelfId)).sort(byExp);
   if (loose.length) groups.push({ name: 'Senza ripiano', items: loose });
 
-  const cls = dev.type === 'freezer' ? 'freezer' : '';
+  const cls = dev.type === 'fridge' ? '' : dev.type;
   const shelvesHtml = groups.filter((g) => !filtering || g.items.length).map((g) => `
     <div class="shelf"><div class="shelf-head"><h3>${esc(g.name)}</h3><span class="count">${g.items.length} prodott${g.items.length === 1 ? 'o' : 'i'}</span></div>
     <div class="shelf-box ${cls}">${g.items.length ? g.items.map((i) => itemRow(i, false)).join('') : '<div class="empty">Vuoto</div>'}</div></div>`).join('');
 
   return `<div class="chips">${state.devices.map((d) =>
-      `<button class="chip ${d.type === 'freezer' ? 'freezer' : ''} ${d.id === dev.id ? 'active' : ''}" data-action="set-device" data-id="${esc(d.id)}">${d.type === 'freezer' ? '❄️' : '🧊'} ${esc(d.name)}</button>`).join('')}</div>
+      `<button class="chip ${d.type} ${d.id === dev.id ? 'active' : ''}" data-action="set-device" data-id="${esc(d.id)}">${devIcon(d)} ${esc(d.name)}</button>`).join('')}</div>
     <div class="row" style="margin:4px 0 6px">
       <input id="search" type="search" placeholder="Cerca prodotto…" value="${esc(state.search)}" style="flex:2">
       <select id="catfilter" style="flex:1"><option value="">Tutte</option>${cats.map((c) => `<option value="${esc(c.id)}" ${c.id === state.catFilter ? 'selected' : ''}>${esc(c.emoji)} ${esc(c.name)}</option>`).join('')}</select>
@@ -289,29 +357,46 @@ function viewShopping() {
       <button class="btn secondary block" data-action="shop-clear">Rimuovi i prodotti acquistati</button>` : ''}`;
 }
 
-function viewSettings() {
-  const devs = state.devices.map((d) => `<div class="list-row"><span style="font-size:1.4rem">${d.type === 'freezer' ? '❄️' : '🧊'}</span>
-      <div class="grow"><b>${esc(d.name)}</b><div class="muted small-text">${d.type === 'freezer' ? 'Freezer' : 'Frigo'} · ${(d.shelves || []).length} ripiani</div></div>
+function viewHomeSettings() {
+  const devs = state.devices.map((d) => `<div class="list-row"><span style="font-size:1.4rem">${devIcon(d)}</span>
+      <div class="grow"><b>${esc(d.name)}</b><div class="muted small-text">${devLabel(d)} · ${(d.shelves || []).length === 1 ? '1 ripiano' : (d.shelves || []).length + ' ripiani'}</div></div>
       <button class="btn small secondary" data-action="dev-edit" data-id="${esc(d.id)}">Modifica</button></div>`).join('');
+  return `<button class="btn ghost" data-action="back-home" style="margin-left:-10px">← Residenza</button>
+    <div class="section-title">Nome della residenza</div>
+    <div class="card"><div class="field" style="margin:0"><label for="homename">Nome</label>
+      <input id="homename" type="text" value="${esc(state.family.name)}"></div></div>
+    <div class="section-title">Frigo, freezer e dispense</div>
+    <div class="card">${devs || '<div class="muted">Nessun dispositivo</div>'}
+      <button class="btn secondary block" style="margin-top:10px" data-action="dev-new">+ Aggiungi frigo, freezer o dispensa</button></div>
+    <div class="section-title">Avvisi di scadenza</div>
+    <div class="card"><div class="field" style="margin:0"><label for="warn">Segnala i prodotti in scadenza entro (giorni)</label>
+      <input id="warn" type="number" min="0" max="30" value="${warnDays()}"></div></div>
+    <div class="section-title">Condividi questa residenza</div>
+    <div class="card"><div class="muted small-text">Dai questo codice a chi deve entrare in “${esc(state.family.name)}”:</div>
+      <div class="code-box">${esc(state.family.inviteCode)}</div>
+      <button class="btn secondary block" data-action="copy-code">Copia codice</button></div>`;
+}
+
+function viewSettings() {
   const cats = state.categories.map((c) => {
     const where = c.deviceIds?.length ? c.deviceIds.map((id) => devById(id)?.name).filter(Boolean).join(', ') : 'tutti i dispositivi';
     return `<div class="list-row"><span style="font-size:1.4rem">${esc(c.emoji)}</span>
       <div class="grow"><b>${esc(c.name)}</b><div class="muted small-text">${esc(where)}</div></div>
       <button class="btn small secondary" data-action="cat-edit" data-id="${esc(c.id)}">Modifica</button></div>`;
   }).join('');
-  return `<div class="section-title">Dispositivi e ripiani</div>
-    <div class="card">${devs || '<div class="muted">Nessun dispositivo</div>'}
-      <button class="btn secondary block" style="margin-top:10px" data-action="dev-new">+ Aggiungi frigo o freezer</button></div>
-    <div class="section-title">Tipologie di alimenti</div>
-    <div class="card">${cats || '<div class="muted">Nessuna categoria</div>'}
+  const homesList = (state.userDoc?.homes || []).map((id) => {
+    const cur = id === state.currentHomeId;
+    return `<div class="list-row"><span style="font-size:1.4rem">🏠</span>
+      <div class="grow"><b>${esc(state.homeInfo[id]?.name || '…')}</b>${cur ? '<div class="muted small-text">Residenza attuale</div>' : ''}</div>
+      ${cur ? '' : `<button class="btn small secondary" data-action="home-switch" data-id="${esc(id)}">Apri</button>`}
+      <button class="icon-btn" data-action="home-leave" data-id="${esc(id)}" title="Rimuovi dalle mie residenze" aria-label="Rimuovi dalle mie residenze">🗑️</button></div>`;
+  }).join('');
+  return `<div class="section-title">Tipologie di alimenti</div>
+    <div class="card">${cats || '<div class="muted">Nessuna tipologia</div>'}
       <button class="btn secondary block" style="margin-top:10px" data-action="cat-new">+ Aggiungi tipologia</button></div>
-    <div class="section-title">Avvisi</div>
-    <div class="card"><div class="field" style="margin:0"><label for="warn">Segnala i prodotti in scadenza entro (giorni)</label>
-      <input id="warn" type="number" min="0" max="30" value="${warnDays()}"></div></div>
-    <div class="section-title">Famiglia</div>
-    <div class="card"><div class="muted small-text">Condividi questo codice con chi deve entrare in “${esc(state.family.name)}”:</div>
-      <div class="code-box">${esc(state.family.inviteCode)}</div>
-      <button class="btn secondary block" data-action="copy-code">Copia codice</button></div>
+    <div class="section-title">Le mie residenze</div>
+    <div class="card">${homesList}
+      <button class="btn secondary block" style="margin-top:10px" data-action="home-new">+ Nuova residenza o codice invito</button></div>
     <div class="section-title">Account</div>
     <div class="card"><div class="muted small-text" style="margin-bottom:10px">${esc(state.user.email || '')}</div>
       <button class="btn danger block" data-action="logout">Esci</button></div>`;
@@ -370,7 +455,8 @@ function deviceModal(dev) {
       <div class="field"><label for="d-name">Nome</label><input id="d-name" type="text" name="name" value="${esc(dev.name)}" required placeholder="es. Frigo cucina"></div>
       <div class="field"><label for="d-type">Tipo</label><select id="d-type" name="type">
         <option value="fridge" ${dev.type === 'fridge' ? 'selected' : ''}>Frigo</option>
-        <option value="freezer" ${dev.type === 'freezer' ? 'selected' : ''}>Freezer</option></select></div>
+        <option value="freezer" ${dev.type === 'freezer' ? 'selected' : ''}>Freezer</option>
+        <option value="pantry" ${dev.type === 'pantry' ? 'selected' : ''}>Dispensa / mobile</option></select></div>
       <div class="field"><label>Ripiani / cassetti (dall'alto verso il basso)</label>
         <div id="shelf-list">${(dev.shelves || []).map(shelfRow).join('')}</div>
         <button type="button" class="btn small secondary" data-action="shelf-add" style="align-self:flex-start">+ Ripiano</button></div>
@@ -425,33 +511,58 @@ function genCode() {
   return Array.from({ length: 6 }, () => a[Math.floor(Math.random() * a.length)]).join('');
 }
 
-async function createFamily(name) {
+async function createHome(name) {
   const uid = state.user.uid;
   const code = genCode();
   const famRef = fb.doc(fb.collection(db, 'families'));
   await fb.setDoc(famRef, { name, ownerUid: uid, inviteCode: code, warnDays: 3, createdAt: fb.serverTimestamp() });
   await fb.setDoc(fb.doc(db, 'invites', code), { familyId: famRef.id, createdAt: fb.serverTimestamp() });
-  await fb.setDoc(fb.doc(db, 'users', uid), { familyId: famRef.id, joinCode: code, displayName: userLabel(), email: state.user.email || '' });
+  await fb.setDoc(fb.doc(db, 'families', famRef.id, 'members', uid), { uid, joinCode: code, displayName: userLabel() });
   // dispositivi e tipologie di partenza
   const batch = fb.writeBatch(db);
   const base = (n) => fb.collection(db, 'families', famRef.id, n);
-  const fr = fb.doc(base('devices')), fz = fb.doc(base('devices'));
-  batch.set(fr, { name: 'Frigo', type: 'fridge', order: 0, shelves: ['Ripiano 1', 'Ripiano 2', 'Ripiano 3', 'Cassetto verdure'].map((n) => ({ id: rid(), name: n })) });
-  batch.set(fz, { name: 'Freezer', type: 'freezer', order: 1, shelves: ['Cassetto 1', 'Cassetto 2', 'Cassetto 3'].map((n) => ({ id: rid(), name: n })) });
-  const both = [fr.id, fz.id], onlyFr = [fr.id], onlyFz = [fz.id];
-  [['🍱', 'Piatti pronti', both], ['🥩', 'Carne', both], ['🐟', 'Pesce', both], ['🍰', 'Dolci', both], ['🥬', 'Verdura', both],
-    ['🧀', 'Formaggi', onlyFr], ['🥛', 'Latticini', onlyFr], ['🥤', 'Bevande', onlyFr], ['🍦', 'Gelati', onlyFz], ['📦', 'Altro', both]]
+  const mk = (n, type, order, shelves) => {
+    const r = fb.doc(base('devices'));
+    batch.set(r, { name: n, type, order, shelves: shelves.map((x) => ({ id: rid(), name: x })) });
+    return r.id;
+  };
+  const fr = mk('Frigo', 'fridge', 0, ['Ripiano 1', 'Ripiano 2', 'Ripiano 3', 'Cassetto verdure']);
+  const fz = mk('Freezer', 'freezer', 1, ['Cassetto 1', 'Cassetto 2', 'Cassetto 3']);
+  const pa = mk('Dispensa', 'pantry', 2, ['Ripiano 1', 'Ripiano 2', 'Ripiano 3']);
+  [['🍱', 'Piatti pronti', [fr, fz]], ['🥩', 'Carne', [fr, fz]], ['🐟', 'Pesce', [fr, fz]], ['🍰', 'Dolci', [fr, fz, pa]],
+    ['🥬', 'Verdura', [fr, fz]], ['🧀', 'Formaggi', [fr]], ['🥛', 'Latticini', [fr]], ['🥤', 'Bevande', [fr, pa]],
+    ['🍦', 'Gelati', [fz]], ['🍝', 'Pasta e cereali', [pa]], ['🥫', 'Conserve', [pa]], ['🍪', 'Snack', [pa]], ['📦', 'Altro', [fr, fz, pa]]]
     .forEach(([emoji, n, deviceIds]) => batch.set(fb.doc(base('categories')), { emoji, name: n, deviceIds }));
   await batch.commit();
+  state.wantHome = famRef.id;
+  await fb.setDoc(fb.doc(db, 'users', uid), { homes: fb.arrayUnion(famRef.id) }, { merge: true });
 }
 
-async function joinFamily(code) {
+async function joinHome(code) {
   code = code.trim().toUpperCase();
   const inv = await fb.getDoc(fb.doc(db, 'invites', code));
   if (!inv.exists()) throw new Error('Codice non valido.');
-  await fb.setDoc(fb.doc(db, 'users', state.user.uid), {
-    familyId: inv.data().familyId, joinCode: code, displayName: userLabel(), email: state.user.email || ''
-  });
+  const familyId = inv.data().familyId;
+  const uid = state.user.uid;
+  await fb.setDoc(fb.doc(db, 'families', familyId, 'members', uid), { uid, joinCode: code, displayName: userLabel() });
+  state.wantHome = familyId;
+  await fb.setDoc(fb.doc(db, 'users', uid), { homes: fb.arrayUnion(familyId) }, { merge: true });
+}
+
+async function leaveHome(id) {
+  const name = state.homeInfo[id]?.name || 'questa residenza';
+  if (!confirm(`Rimuovere "${name}" dalle tue residenze?\nI dati restano agli altri membri; potrai rientrare con il codice invito.`)) return;
+  const uid = state.user.uid;
+  if (id === state.currentHomeId) stopData();
+  if (homeUnsubs[id]) { homeUnsubs[id](); delete homeUnsubs[id]; }
+  delete state.homeInfo[id];
+  await fb.setDoc(fb.doc(db, 'users', uid), { homes: fb.arrayRemove(id) }, { merge: true });
+  await fb.deleteDoc(fb.doc(db, 'families', id, 'members', uid));
+}
+
+function homeModal() {
+  state.onbErr = '';
+  openModal(`<h2>Nuova residenza</h2>${homeForms()}<button type="button" class="btn ghost block" data-action="close">Chiudi</button>`);
 }
 
 async function onClick(e) {
@@ -473,6 +584,11 @@ async function onClick(e) {
       case 'auth-toggle': state.authMode = state.authMode === 'login' ? 'register' : 'login'; state.authErr = ''; render(); break;
       case 'logout': await fb.signOut(auth); break;
 
+      case 'home-new': homeModal(); break;
+      case 'home-settings': state.view = 'homesettings'; render(); window.scrollTo(0, 0); break;
+      case 'back-home': state.view = 'home'; render(); window.scrollTo(0, 0); break;
+      case 'home-switch': setCurrent(id); state.view = 'home'; render(); break;
+      case 'home-leave': await leaveHome(id); break;
       case 'set-device': state.deviceId = id; state.catFilter = ''; render(); break;
       case 'goto-device': state.deviceId = id; state.view = 'storage'; render(); break;
 
@@ -544,11 +660,13 @@ async function onSubmit(e) {
       }
       case 'create-family':
         state.busy = true; state.onbErr = ''; render();
-        try { await createFamily(fd.get('name').trim() || 'Casa nostra'); } catch (err) { console.error(err); state.onbErr = 'Impossibile creare la famiglia: ' + (err.message || err.code); }
+        try { await createHome(fd.get('name').trim() || 'Casa'); closeModal(); }
+        catch (err) { console.error(err); state.onbErr = 'Impossibile creare la residenza: ' + (err.message || err.code); toast(state.onbErr); }
         state.busy = false; render(); break;
       case 'join':
         state.busy = true; state.onbErr = ''; render();
-        try { await joinFamily(fd.get('code')); } catch (err) { console.error(err); state.onbErr = err.message.startsWith('Codice') ? err.message : 'Impossibile entrare: ' + (err.message || err.code); }
+        try { await joinHome(fd.get('code')); closeModal(); }
+        catch (err) { console.error(err); state.onbErr = err.message.startsWith('Codice') ? err.message : 'Impossibile entrare: ' + (err.message || err.code); toast(state.onbErr); }
         state.busy = false; render(); break;
 
       case 'shop-add':
@@ -595,6 +713,11 @@ function onInput(e) {
 async function onChange(e) {
   const t = e.target;
   if (t.id === 'catfilter') { state.catFilter = t.value; render(); return; }
+  if (t.id === 'homename') {
+    const v = t.value.trim();
+    if (v) { try { await fb.updateDoc(fb.doc(db, 'families', fid()), { name: v }); toast('Salvato'); } catch (err) { toast('Operazione non riuscita'); } }
+    return;
+  }
   if (t.id === 'warn') {
     const v = Math.max(0, Math.min(30, Number(t.value) || 0));
     try { await fb.updateDoc(fb.doc(db, 'families', fid()), { warnDays: v }); toast('Salvato'); } catch (err) { toast('Operazione non riuscita'); }

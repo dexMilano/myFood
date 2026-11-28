@@ -5,13 +5,14 @@ Nessun build: HTML + CSS + JavaScript puro. Dati e login su Firebase, hosting su
 
 ## Funzioni (versione 1)
 
-- Frigo e freezer con ripiani personalizzabili (aggiungi, rinomina, riordina dalle impostazioni)
+- Frigo, freezer e dispense (mobili) con ripiani personalizzabili, dalle impostazioni
+- Più residenze per ogni utente (es. casa e casa al mare), ciascuna con i suoi dispositivi, cibi e spesa
 - Prodotti con quantità, unità, ripiano, tipologia, scadenza e note
 - Tipologie di alimenti (piatti pronti, carne, pesce, dolci, formaggi…) assegnabili a dispositivi diversi
 - Avvisi di scadenza dentro l'app (scaduti e in scadenza entro N giorni, configurabile)
 - Scorciatoia 🛒 sui prodotti scaduti: aggiunge alla spesa e, se vuoi, lo toglie dal frigo
 - Lista della spesa condivisa in tempo reale; dalla lista puoi spostare il prodotto acquistato nel frigo (📦)
-- Una famiglia, accessi multipli con codice invito; login Google ed email/password
+- Ogni residenza è condivisa con altre persone tramite codice invito; login Google ed email/password
 - Installabile sul telefono (PWA) e utilizzabile anche con connessione debole
 
 ## 1. Creare il progetto Firebase
@@ -32,18 +33,20 @@ Nessun build: HTML + CSS + JavaScript puro. Dati e login su Firebase, hosting su
 
 ## 3. Primo utilizzo
 
-1. Apri l'app e accedi. Scegli **Crea una nuova famiglia**: vengono creati *Frigo* e *Freezer* con ripiani e tipologie di partenza.
-2. Vai in **Impostazioni → Famiglia** e copia il codice invito.
+1. Apri l'app e accedi. Scegli **Crea una nuova residenza**: vengono creati *Frigo*, *Freezer* e *Dispensa* con ripiani e tipologie di partenza.
+2. Vai in **Impostazioni → Condividi questa residenza** e copia il codice invito.
 3. Tua moglie accede dal suo telefono e sceglie **Entra con un codice**. Da lì vedete gli stessi dati in tempo reale.
-4. Sul telefono: menu del browser → **Aggiungi a schermata Home** per installarla.
+4. Altre case: da **Residenza** tocca **＋ Residenza** (o da Impostazioni) per crearne una nuova o entrare con un codice; le cambi con i pulsanti in alto.
+5. Sul telefono: menu del browser → **Aggiungi a schermata Home** per installarla.
 
 ## Struttura dei dati (Firestore)
 
 ```
-users/{uid}                      → { familyId, joinCode, displayName, email }
+users/{uid}                      → { homes: [familyId, …] }   (indice personale, non dà permessi)
 invites/{codice}                 → { familyId }
-families/{familyId}              → { name, ownerUid, inviteCode, warnDays }
-  devices/{id}                   → { name, type: fridge|freezer, order, shelves: [{id, name}] }
+families/{familyId}              → { name, ownerUid, inviteCode, warnDays }   (= una residenza)
+  members/{uid}                  → { uid, joinCode, displayName }   (chi ha accesso)
+  devices/{id}                   → { name, type: fridge|freezer|pantry, order, shelves: [{id, name}] }
   categories/{id}                → { emoji, name, deviceIds: [] }   (vuoto = tutti i dispositivi)
   items/{id}                     → { name, qty, unit, deviceId, shelfId, categoryId, expiry, notes }
   shopping/{id}                  → { name, qty, done, addedBy }
@@ -51,7 +54,7 @@ families/{familyId}              → { name, ownerUid, inviteCode, warnDays }
 
 ## Note e limiti noti
 
-- Una sola famiglia per utente. Il modello dati è già pronto per più luoghi (basta aggiungere un livello sopra `devices`).
+- Chi aveva già usato la prima versione viene migrato in automatico al primo accesso (serve aver pubblicato le nuove regole).
 - Avvisi solo dentro l'app: niente notifiche push (richiederebbero un invio lato server).
 - Chi conosce il codice invito può entrare nella famiglia: non condividerlo pubblicamente.
 - Prova in locale con un server statico, ad es. `python3 -m http.server 8000` e apri `http://localhost:8000`
