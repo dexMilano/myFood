@@ -1,11 +1,10 @@
-// Incolla qui la configurazione web del tuo progetto Firebase
-// (Console Firebase → Impostazioni progetto → Le tue app → App web → "Configurazione SDK").
+// Configurazione web del progetto Firebase.
 // Questi valori NON sono segreti: la sicurezza è garantita dalle regole Firestore (firestore.rules).
 export const firebaseConfig = {
-  apiKey: "INCOLLA_QUI",
-  authDomain: "INCOLLA_QUI.firebaseapp.com",
-  projectId: "INCOLLA_QUI",
-  storageBucket: "INCOLLA_QUI.appspot.com",
-  messagingSenderId: "INCOLLA_QUI",
-  appId: "INCOLLA_QUI"
+  apiKey: "AIzaSyAzuSNYcAqErxUsTKbUitNnYVm-0XininE",
+  authDomain: "myfood-cc5db.firebaseapp.com",
+  projectId: "myfood-cc5db",
+  storageBucket: "myfood-cc5db.firebasestorage.app",
+  messagingSenderId: "521749097145",
+  appId: "1:521749097145:web:80f1cce2138d0942524968"
 };
