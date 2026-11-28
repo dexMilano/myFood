@@ -9,8 +9,10 @@ Nessun build: HTML + CSS + JavaScript puro. Dati e login su Firebase, hosting su
 - Più residenze per ogni utente (es. casa e casa al mare), ciascuna con i suoi dispositivi, cibi e spesa
 - Prodotti con quantità, unità, ripiano, tipologia, scadenza e note
 - Inserimento facilitato: l'app ricorda i prodotti già inseriti e propone nome, tipologia, posizione e scadenza abituale
+- Sulla riga di ogni prodotto: − / + per la quantità (a zero chiede conferma di eliminazione) ed elimina
+- Link dell'app e invito completo (link + codice residenza) da copiare o condividere dalle impostazioni
 - Scadenza rapida con i pulsanti **+ Settimana** (7 giorni) e **+ Mese** (30 giorni); ogni tocco aggiunge altri giorni
-- Tipologie di alimenti (piatti pronti, carne, pesce, dolci, formaggi…) assegnabili a dispositivi diversi
+- Tipologie di alimenti (piatti pronti, carne, pesce, dolci, formaggi…) assegnabili ai tipi di dispositivo (frigo, freezer, dispensa); la lista è la stessa in tutte le tue residenze
 - Avvisi di scadenza dentro l'app (scaduti e in scadenza entro N giorni, configurabile)
 - Scorciatoia 🛒 sui prodotti scaduti: aggiunge alla spesa e, se vuoi, lo toglie dal frigo
 - Lista della spesa condivisa in tempo reale; dalla lista puoi spostare il prodotto acquistato nel frigo (📦)

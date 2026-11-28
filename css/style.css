@@ -110,7 +110,8 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--brand-soft)
 .item { display: flex; align-items: center; gap: 12px; padding: 11px 12px; border-bottom: 1px solid var(--line); }
 .item:last-child { border-bottom: 0; }
 .item .emoji { font-size: 1.5rem; width: 34px; text-align: center; flex: none; }
-.item .main { flex: 1; min-width: 0; cursor: pointer; }
+.item .mid { flex: 1; min-width: 0; }
+.item .main { cursor: pointer; }
 .item .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item .meta { color: var(--muted); font-size: .82rem; }
 .item .side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; }
@@ -196,3 +197,11 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--brand-soft)
   .dev-grid { grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); }
   .btn:hover, .chip:hover, .icon-btn:hover { filter: brightness(.97); }
 }
+
+/* Quantità e azioni sulla riga prodotto */
+.stepper { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
+.stepper button { width: 36px; height: 32px; border: 1px solid var(--line); background: #fff; border-radius: 8px; font-size: 1.25rem; line-height: 1; color: var(--brand-dark); }
+.stepper button:active { background: var(--brand-soft); }
+.stepper span { min-width: 64px; text-align: center; font-weight: 600; font-size: .92rem; }
+.item .acts { display: flex; align-items: center; gap: 2px; }
+.code-box.small { font-size: .95rem; letter-spacing: 0; word-break: break-all; }

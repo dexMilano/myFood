@@ -52,11 +52,17 @@ const userLabel = () => state.user?.displayName || (state.user?.email || '').spl
 const DEV = { fridge: { icon: '🧊', label: 'Frigo' }, freezer: { icon: '❄️', label: 'Freezer' }, pantry: { icon: '🗄️', label: 'Dispensa' } };
 const devIcon = (d) => (DEV[d.type] || DEV.fridge).icon;
 const devLabel = (d) => (DEV[d.type] || DEV.fridge).label;
-const catsForDevice = (devId) => state.categories.filter((c) => !c.deviceIds?.length || c.deviceIds.includes(devId));
+// Una tipologia vale per tipi di dispositivo (frigo/freezer/dispensa), uguali in tutte le residenze. Vuoto = tutti.
+const catTypes = (c) => c.types ?? (c.deviceIds?.length ? [...new Set(c.deviceIds.map((id) => devById(id)?.type).filter(Boolean))] : []);
+const catsForDevice = (devId) => {
+  const t = devById(devId)?.type;
+  return state.categories.filter((c) => { const ty = catTypes(c); return !ty.length || ty.includes(t); });
+};
 
 /* ------------------------------------------------------------------- boot */
 let homeUnsubs = {};   // listener dei documenti delle residenze dell'utente
 let migrating = false;
+let reconciledSig = '';
 const store = {
   get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
   set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* ignora */ } }
@@ -90,6 +96,7 @@ function stopAll() {
   stopData();
   Object.values(homeUnsubs).forEach((u) => u());
   homeUnsubs = {};
+  reconciledSig = '';
   if (unsubUser) { unsubUser(); unsubUser = null; }
   Object.assign(state, { homeInfo: {}, currentHomeId: null, wantHome: null });
 }
@@ -112,6 +119,8 @@ function syncHomes() {
   if (state.wantHome && ids.includes(state.wantHome)) { cur = state.wantHome; state.wantHome = null; }
   else if (!ids.includes(cur)) { const saved = store.get('homeId'); cur = ids.includes(saved) ? saved : (ids[0] || null); }
   setCurrent(cur);
+  const sig = ids.join(',');
+  if (sig && sig !== reconciledSig) { reconciledSig = sig; reconcileCategories(ids).catch((e) => console.warn('Allineamento tipologie non riuscito', e)); }
 }
 
 function setCurrent(id) {
@@ -272,23 +281,36 @@ function expiryPill(it) {
   return `<span class="pill">${fmtDate(it.expiry)}</span>`;
 }
 
-function itemRow(it, showLoc) {
+const stepOf = (it) => (['g', 'ml'].includes(it.unit) ? 50 : 1);
+const fmtNum = (n) => String(Math.round((Number(n) || 0) * 100) / 100).replace('.', ',');
+
+function itemRow(it, showLoc, controls = false) {
   const cat = catById(it.categoryId);
   const dev = devById(it.deviceId);
   const shelf = dev?.shelves?.find((s) => s.id === it.shelfId);
   const d = daysLeft(it.expiry);
   const expired = d !== null && d < 0;
-  const qty = it.qty ? `${it.qty} ${it.unit || ''}`.trim() : '';
-  const meta = [qty, cat ? cat.name : '', showLoc && dev ? `${dev.name}${shelf ? ' · ' + shelf.name : ''}` : ''].filter(Boolean).join(' · ');
+  const qty = it.qty ? `${fmtNum(it.qty)} ${it.unit || ''}`.trim() : '';
+  const meta = [controls ? '' : qty, cat ? cat.name : '', showLoc && dev ? `${dev.name}${shelf ? ' · ' + shelf.name : ''}` : ''].filter(Boolean).join(' · ');
+  const id = esc(it.id);
+  const stepper = controls ? `<div class="stepper">
+      <button type="button" data-action="qty-dec" data-id="${id}" aria-label="Diminuisci quantità">−</button>
+      <span>${esc(qty || '0')}</span>
+      <button type="button" data-action="qty-inc" data-id="${id}" aria-label="Aumenta quantità">+</button></div>` : '';
   return `<div class="item">
     <div class="emoji">${cat ? esc(cat.emoji) : '🍽️'}</div>
-    <div class="main" data-action="item-edit" data-id="${esc(it.id)}">
-      <div class="name">${esc(it.name)}</div><div class="meta">${esc(meta)}</div>
+    <div class="mid">
+      <div class="main" data-action="item-edit" data-id="${id}">
+        <div class="name">${esc(it.name)}</div>${meta ? `<div class="meta">${esc(meta)}</div>` : ''}
+      </div>${stepper}
     </div>
     <div class="side">${expiryPill(it)}
-      ${expired
-        ? `<button class="btn small danger" data-action="item-expired" data-id="${esc(it.id)}">🛒 Alla spesa</button>`
-        : `<button class="icon-btn" data-action="item-shop" data-id="${esc(it.id)}" title="Aggiungi alla spesa" aria-label="Aggiungi alla spesa">🛒</button>`}
+      <div class="acts">
+        ${expired
+          ? `<button class="btn small danger" data-action="item-expired" data-id="${id}">🛒 Alla spesa</button>`
+          : `<button class="icon-btn" data-action="item-shop" data-id="${id}" title="Aggiungi alla spesa" aria-label="Aggiungi alla spesa">🛒</button>`}
+        ${controls ? `<button class="icon-btn" data-action="item-del-row" data-id="${id}" title="Elimina prodotto" aria-label="Elimina prodotto">🗑️</button>` : ''}
+      </div>
     </div>
   </div>`;
 }
@@ -341,7 +363,7 @@ function viewStorage() {
   const cls = dev.type === 'fridge' ? '' : dev.type;
   const shelvesHtml = groups.filter((g) => !filtering || g.items.length).map((g) => `
     <div class="shelf"><div class="shelf-head"><h3>${esc(g.name)}</h3><span class="count">${g.items.length} prodott${g.items.length === 1 ? 'o' : 'i'}</span></div>
-    <div class="shelf-box ${cls}">${g.items.length ? g.items.map((i) => itemRow(i, false)).join('') : '<div class="empty">Vuoto</div>'}</div></div>`).join('');
+    <div class="shelf-box ${cls}">${g.items.length ? g.items.map((i) => itemRow(i, false, true)).join('') : '<div class="empty">Vuoto</div>'}</div></div>`).join('');
 
   return `<div class="chips">${state.devices.map((d) =>
       `<button class="chip ${d.type} ${d.id === dev.id ? 'active' : ''}" data-action="set-device" data-id="${esc(d.id)}">${devIcon(d)} ${esc(d.name)}</button>`).join('')}</div>
@@ -389,12 +411,16 @@ function viewHomeSettings() {
     <div class="section-title">Condividi questa residenza</div>
     <div class="card"><div class="muted small-text">Dai questo codice a chi deve entrare in “${esc(state.family.name)}”:</div>
       <div class="code-box">${esc(state.family.inviteCode)}</div>
-      <button class="btn secondary block" data-action="copy-code">Copia codice</button></div>`;
+      <div class="btns"><button class="btn secondary" style="flex:1" data-action="copy-code">Copia codice</button>
+        <button class="btn secondary" style="flex:1" data-action="copy-link">Copia link app</button></div>
+      <button class="btn block" style="margin-top:10px" data-action="share-invite">${navigator.share ? 'Invia invito completo…' : 'Copia invito completo'}</button>
+      <div class="muted small-text" style="margin-top:8px">L'invito contiene il link all'app e il codice: chi lo usa entra solo in questa residenza.</div></div>`;
 }
 
 function viewSettings() {
   const cats = state.categories.map((c) => {
-    const where = c.deviceIds?.length ? c.deviceIds.map((id) => devById(id)?.name).filter(Boolean).join(', ') : 'tutti i dispositivi';
+    const ty = catTypes(c);
+    const where = ty.length ? ty.map((t) => DEV[t]?.label || t).join(', ') : 'tutti i dispositivi';
     return `<div class="list-row"><span style="font-size:1.4rem">${esc(c.emoji)}</span>
       <div class="grow"><b>${esc(c.name)}</b><div class="muted small-text">${esc(where)}</div></div>
       <button class="btn small secondary" data-action="cat-edit" data-id="${esc(c.id)}">Modifica</button></div>`;
@@ -403,7 +429,7 @@ function viewSettings() {
     const cur = id === state.currentHomeId;
     return `<div class="list-row"><span style="font-size:1.4rem">🏠</span>
       <div class="grow"><b>${esc(state.homeInfo[id]?.name || '…')}</b>${cur ? '<div class="muted small-text">Residenza attuale</div>' : ''}</div>
-      ${cur ? '' : `<button class="btn small secondary" data-action="home-switch" data-id="${esc(id)}">Apri</button>`}
+      <button class="btn small secondary" data-action="home-config" data-id="${esc(id)}">⚙️ Configura</button>
       <button class="icon-btn" data-action="home-leave" data-id="${esc(id)}" title="Rimuovi dalle mie residenze" aria-label="Rimuovi dalle mie residenze">🗑️</button></div>`;
   }).join('');
   return `<div class="section-title">Tipologie di alimenti</div>
@@ -412,6 +438,11 @@ function viewSettings() {
     <div class="section-title">Le mie residenze</div>
     <div class="card">${homesList}
       <button class="btn secondary block" style="margin-top:10px" data-action="home-new">+ Nuova residenza o codice invito</button></div>
+    <div class="section-title">Condividi l'app</div>
+    <div class="card"><div class="muted small-text">Link da passare a chi deve aprire o installare l'app. Per entrare in una residenza serve anche il suo codice (Residenza → Gestisci residenza).</div>
+      <div class="code-box small">${esc(appUrl())}</div>
+      <div class="btns"><button class="btn secondary" style="flex:1" data-action="copy-link">Copia link</button>
+        ${navigator.share ? '<button class="btn secondary" style="flex:1" data-action="share-link">Condividi…</button>' : ''}</div></div>
     <div class="section-title">Account</div>
     <div class="card"><div class="muted small-text" style="margin-bottom:10px">${esc(state.user.email || '')}</div>
       <button class="btn danger block" data-action="logout">Esci</button></div>`;
@@ -530,7 +561,11 @@ function fillItemSelects(form, selShelf, selCat) {
   const shelf = form.elements.shelfId, cat = form.elements.categoryId;
   const prevShelf = selShelf ?? shelf.value, prevCat = selCat ?? cat.value;
   shelf.innerHTML = (dev?.shelves || []).map((s) => `<option value="${esc(s.id)}" ${s.id === prevShelf ? 'selected' : ''}>${esc(s.name)}</option>`).join('') || '<option value="">—</option>';
-  cat.innerHTML = '<option value="">— nessuna —</option>' + catsForDevice(dev?.id).map((c) => `<option value="${esc(c.id)}" ${c.id === prevCat ? 'selected' : ''}>${esc(c.emoji)} ${esc(c.name)}</option>`).join('');
+  const opt = (c) => `<option value="${esc(c.id)}" ${c.id === prevCat ? 'selected' : ''}>${esc(c.emoji)} ${esc(c.name)}</option>`;
+  const mine = catsForDevice(dev?.id), mineIds = new Set(mine.map((c) => c.id));
+  const others = state.categories.filter((c) => !mineIds.has(c.id));
+  cat.innerHTML = '<option value="">— nessuna —</option>' + mine.map(opt).join('')
+    + (others.length ? `<optgroup label="Altre tipologie">${others.map(opt).join('')}</optgroup>` : '');
 }
 
 function shelfRow(s) {
@@ -559,14 +594,15 @@ function deviceModal(dev) {
 
 function categoryModal(cat) {
   const isNew = !cat;
-  cat = cat || { emoji: '🍽️', name: '', deviceIds: [] };
+  cat = cat || { emoji: '🍽️', name: '' };
+  const ty = isNew ? [] : catTypes(cat);
   openModal(`<h2>${isNew ? 'Nuova tipologia' : 'Modifica tipologia'}</h2>
     <form data-form="category" data-id="${esc(cat.id || '')}">
       <div class="row"><div class="field" style="flex:1"><label for="c-emoji">Emoji</label><input id="c-emoji" type="text" name="emoji" value="${esc(cat.emoji)}" maxlength="4" required></div>
         <div class="field" style="flex:3"><label for="c-name">Nome</label><input id="c-name" type="text" name="name" value="${esc(cat.name)}" required placeholder="es. Formaggi"></div></div>
       <div class="field"><label>Disponibile per</label>
-        <div class="check-grid">${state.devices.map((d) => `<label><input type="checkbox" name="deviceIds" value="${esc(d.id)}" ${cat.deviceIds?.includes(d.id) ? 'checked' : ''}> ${esc(d.name)}</label>`).join('')}</div>
-        <span class="muted small-text">Nessuna selezione = tutti i dispositivi.</span></div>
+        <div class="check-grid">${Object.entries(DEV).map(([t, v]) => `<label><input type="checkbox" name="types" value="${t}" ${ty.includes(t) ? 'checked' : ''}> ${v.icon} ${v.label}</label>`).join('')}</div>
+        <span class="muted small-text">Nessuna selezione = tutti i dispositivi. La lista delle tipologie è la stessa in tutte le tue residenze.</span></div>
       <div class="btns"><button class="btn" style="flex:2">Salva</button>
         <button type="button" class="btn secondary" data-action="close">Annulla</button></div>
       ${isNew ? '' : `<div class="btns" style="margin-top:10px"><button type="button" class="btn danger" data-action="cat-delete" data-id="${esc(cat.id)}">Elimina tipologia</button></div>`}
@@ -589,6 +625,22 @@ function authError(e) {
   return map[e.code] || e.message || 'Errore sconosciuto.';
 }
 
+const appUrl = () => location.origin + location.pathname.replace(/index\.html$/, '');
+
+async function copyText(text, msg) {
+  try { await navigator.clipboard.writeText(text); toast(msg); }
+  catch { window.prompt('Copia da qui:', text); }
+}
+
+function inviteText() {
+  return `Ti invito in "${state.family.name}" su Frigo & Freezer.\n1) Apri ${appUrl()}\n2) Accedi e scegli "Entra con un codice"\n3) Codice residenza: ${state.family.inviteCode}`;
+}
+
+async function shareText(title, text) {
+  if (navigator.share) { try { await navigator.share({ title, text }); } catch { /* annullato */ } }
+  else await copyText(text, 'Copiato negli appunti');
+}
+
 async function addToShopping(name, qty = '') {
   const exists = state.shopping.some((s) => !s.done && s.name.trim().toLowerCase() === name.trim().toLowerCase());
   if (exists) { toast('È già nella lista'); return false; }
@@ -600,6 +652,69 @@ async function addToShopping(name, qty = '') {
 function genCode() {
   const a = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   return Array.from({ length: 6 }, () => a[Math.floor(Math.random() * a.length)]).join('');
+}
+
+const DEFAULT_CATS = [
+  ['🍱', 'Piatti pronti', ['fridge', 'freezer']], ['🥩', 'Carne', ['fridge', 'freezer']], ['🐟', 'Pesce', ['fridge', 'freezer']],
+  ['🍰', 'Dolci', ['fridge', 'freezer', 'pantry']], ['🥬', 'Verdura', ['fridge', 'freezer']], ['🧀', 'Formaggi', ['fridge']],
+  ['🥛', 'Latticini', ['fridge']], ['🥤', 'Bevande', ['fridge', 'pantry']], ['🍦', 'Gelati', ['freezer']],
+  ['🍝', 'Pasta e cereali', ['pantry']], ['🥫', 'Conserve', ['pantry']], ['🍪', 'Snack', ['pantry']], ['📦', 'Altro', []]
+].map(([emoji, name, types]) => ({ emoji, name, types }));
+
+// --- Tipologie comuni a tutte le residenze dell'utente (allineate per nome)
+async function loadAllCategories(ids) {
+  const out = {};
+  await Promise.all(ids.map(async (h) => {
+    try {
+      const [cs, ds] = await Promise.all([fb.getDocs(fb.collection(db, 'families', h, 'categories')), fb.getDocs(fb.collection(db, 'families', h, 'devices'))]);
+      out[h] = { cats: cs.docs.map((d) => ({ id: d.id, ...d.data() })), devs: ds.docs.map((d) => ({ id: d.id, ...d.data() })) };
+    } catch (e) { console.warn('Residenza non raggiungibile', h, e); }
+  }));
+  return out;
+}
+
+const typesIn = (c, devs) => c.types ?? (c.deviceIds?.length ? [...new Set(c.deviceIds.map((id) => devs.find((d) => d.id === id)?.type).filter(Boolean))] : []);
+
+async function createCategoryIn(h, v, takenIds) {
+  const id = 'n_' + keyOf(v.name);
+  const ref = takenIds?.has(id) ? fb.doc(fb.collection(db, 'families', h, 'categories')) : fb.doc(db, 'families', h, 'categories', id);
+  await fb.setDoc(ref, { emoji: v.emoji, name: v.name, types: v.types });
+}
+
+// Aggiunge a ogni residenza le tipologie che hanno le altre (confronto per nome)
+async function reconcileCategories(ids) {
+  if (ids.length < 2) return;
+  const data = await loadAllCategories(ids);
+  const homes = Object.keys(data);
+  if (homes.length < 2) return;
+  const union = new Map();
+  homes.forEach((h) => data[h].cats.forEach((c) => {
+    const k = nz(c.name);
+    if (k && !union.has(k)) union.set(k, { emoji: c.emoji, name: c.name, types: typesIn(c, data[h].devs) });
+  }));
+  for (const h of homes) {
+    const have = new Set(data[h].cats.map((c) => nz(c.name)));
+    const taken = new Set(data[h].cats.map((c) => c.id));
+    for (const [k, v] of union) if (!have.has(k)) await createCategoryIn(h, v, taken);
+  }
+}
+
+async function saveCategoryEverywhere(vals, old, curId) {
+  const ids = state.userDoc?.homes || [];
+  const data = await loadAllCategories(ids);
+  const lookup = nz(old?.name ?? vals.name);
+  for (const h of Object.keys(data)) {
+    const match = (h === state.currentHomeId && curId) ? data[h].cats.find((c) => c.id === curId) : data[h].cats.find((c) => nz(c.name) === lookup);
+    if (match) await fb.setDoc(fb.doc(db, 'families', h, 'categories', match.id), { emoji: vals.emoji, name: vals.name, types: vals.types }, { merge: true });
+    else await createCategoryIn(h, vals, new Set(data[h].cats.map((c) => c.id)));
+  }
+}
+
+async function deleteCategoryEverywhere(cat) {
+  const data = await loadAllCategories(state.userDoc?.homes || []);
+  for (const h of Object.keys(data)) {
+    for (const c of data[h].cats.filter((x) => nz(x.name) === nz(cat.name))) await fb.deleteDoc(fb.doc(db, 'families', h, 'categories', c.id));
+  }
 }
 
 async function createHome(name) {
@@ -620,10 +735,11 @@ async function createHome(name) {
   const fr = mk('Frigo', 'fridge', 0, ['Ripiano 1', 'Ripiano 2', 'Ripiano 3', 'Cassetto verdure']);
   const fz = mk('Freezer', 'freezer', 1, ['Cassetto 1', 'Cassetto 2', 'Cassetto 3']);
   const pa = mk('Dispensa', 'pantry', 2, ['Ripiano 1', 'Ripiano 2', 'Ripiano 3']);
-  [['🍱', 'Piatti pronti', [fr, fz]], ['🥩', 'Carne', [fr, fz]], ['🐟', 'Pesce', [fr, fz]], ['🍰', 'Dolci', [fr, fz, pa]],
-    ['🥬', 'Verdura', [fr, fz]], ['🧀', 'Formaggi', [fr]], ['🥛', 'Latticini', [fr]], ['🥤', 'Bevande', [fr, pa]],
-    ['🍦', 'Gelati', [fz]], ['🍝', 'Pasta e cereali', [pa]], ['🥫', 'Conserve', [pa]], ['🍪', 'Snack', [pa]], ['📦', 'Altro', [fr, fz, pa]]]
-    .forEach(([emoji, n, deviceIds]) => batch.set(fb.doc(base('categories')), { emoji, name: n, deviceIds }));
+  // stesse tipologie delle altre residenze (o quelle di partenza se è la prima)
+  const baseCats = state.categories.length
+    ? state.categories.map((c) => ({ emoji: c.emoji, name: c.name, types: catTypes(c) }))
+    : DEFAULT_CATS;
+  baseCats.forEach((c) => batch.set(fb.doc(base('categories'), 'n_' + keyOf(c.name)), { emoji: c.emoji, name: c.name, types: c.types }));
   await batch.commit();
   state.wantHome = famRef.id;
   await fb.setDoc(fb.doc(db, 'users', uid), { homes: fb.arrayUnion(famRef.id) }, { merge: true });
@@ -681,6 +797,26 @@ async function onClick(e) {
       case 'logout': await fb.signOut(auth); break;
 
       case 'sugg': applySuggestion(el.dataset.key); break;
+      case 'qty-inc': case 'qty-dec': {
+        const it = state.items.find((i) => i.id === id);
+        if (!it) break;
+        const next = Math.round(((Number(it.qty) || 0) + (a === 'qty-inc' ? stepOf(it) : -stepOf(it))) * 100) / 100;
+        if (next <= 0) {
+          if (confirm(`La quantità arriva a zero.\nEliminare "${it.name}"?`)) { await fb.deleteDoc(fb.doc(col('items'), id)); toast('Eliminato'); }
+          break;
+        }
+        await fb.updateDoc(fb.doc(col('items'), id), { qty: next, updatedAt: fb.serverTimestamp() });
+        break;
+      }
+      case 'item-del-row': {
+        const it = state.items.find((i) => i.id === id);
+        if (it && confirm(`Eliminare "${it.name}"?`)) { await fb.deleteDoc(fb.doc(col('items'), id)); toast('Eliminato'); }
+        break;
+      }
+      case 'copy-link': await copyText(appUrl(), 'Link copiato'); break;
+      case 'share-link': await shareText('Frigo & Freezer', appUrl()); break;
+      case 'share-invite': await shareText('Invito a Frigo & Freezer', inviteText()); break;
+      case 'home-config': setCurrent(id); state.view = 'homesettings'; render(); window.scrollTo(0, 0); break;
       case 'exp-add': {
         const f = document.getElementById('i-exp');
         const d = f.value ? parseISO(f.value) : today0();
@@ -734,10 +870,10 @@ async function onClick(e) {
       case 'cat-new': categoryModal(); break;
       case 'cat-edit': categoryModal(catById(id)); break;
       case 'cat-delete':
-        if (confirm('Eliminare la tipologia? I prodotti restano, senza tipologia.')) { await fb.deleteDoc(fb.doc(col('categories'), id)); closeModal(); }
+        if (confirm('Eliminare la tipologia da tutte le residenze? I prodotti restano, senza tipologia.')) { await deleteCategoryEverywhere(catById(id)); closeModal(); toast('Eliminata'); }
         break;
       case 'copy-code':
-        try { await navigator.clipboard.writeText(state.family.inviteCode); toast('Codice copiato'); } catch { toast(state.family.inviteCode); }
+        await copyText(state.family.inviteCode, 'Codice copiato');
         break;
     }
   } catch (err) { console.error(err); toast('Operazione non riuscita: ' + (err.message || err.code)); }
@@ -801,10 +937,9 @@ async function onSubmit(e) {
         closeModal(); break;
       }
       case 'category': {
-        const data = { emoji: fd.get('emoji').trim(), name: fd.get('name').trim(), deviceIds: fd.getAll('deviceIds') };
-        if (id) await fb.updateDoc(fb.doc(col('categories'), id), data);
-        else await fb.addDoc(col('categories'), data);
-        closeModal(); break;
+        const vals = { emoji: fd.get('emoji').trim(), name: fd.get('name').trim(), types: fd.getAll('types') };
+        await saveCategoryEverywhere(vals, id ? catById(id) : null, id);
+        closeModal(); toast('Tipologia salvata in tutte le residenze'); break;
       }
     }
   } catch (err) { console.error(err); toast('Operazione non riuscita: ' + (err.message || err.code)); }
