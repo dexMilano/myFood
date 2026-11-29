@@ -35,7 +35,7 @@ service cloud.firestore {
 
       // Dati della residenza
       match /{sub}/{docId} {
-        allow read, write: if sub in ['devices', 'categories', 'items', 'shopping'] && isMember(familyId);
+        allow read, write: if sub in ['devices', 'categories', 'items', 'shopping', 'history'] && isMember(familyId);
       }
     }
   }

@@ -1,6 +1,6 @@
 {
-  "name": "Frigo & Freezer",
-  "short_name": "Frigo",
+  "name": "myFood",
+  "short_name": "myFood",
   "description": "Gestione condivisa di frigo, freezer, scadenze e lista della spesa",
   "lang": "it",
   "start_url": "./",

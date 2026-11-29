@@ -1,20 +1,21 @@
-# Frigo & Freezer
+# myFood
 
-Webapp (PWA) per gestire frigo e freezer di casa: ripiani, scadenze, tipologie di alimenti e lista della spesa condivisa.
+Webapp (PWA) per gestire frigo, freezer e dispense di casa: ripiani, scadenze, tipologie di alimenti e lista della spesa condivisa.
 Nessun build: HTML + CSS + JavaScript puro. Dati e login su Firebase, hosting su GitHub Pages.
 
 ## Funzioni (versione 1)
 
-- Frigo, freezer e dispense (mobili) con ripiani personalizzabili, dalle impostazioni
-- Più residenze per ogni utente (es. casa e casa al mare), ciascuna con i suoi dispositivi, cibi e spesa
-- Prodotti con quantità, unità, ripiano, tipologia, scadenza e note
+- Contenitori (frigo, freezer, dispensa 🚪) con ripiani personalizzabili e riordinabili con ▲▼ dalla configurazione della residenza
+- Più residenze per ogni utente (es. casa e casa al mare), ciascuna con i suoi contenitori, cibi e spesa
+- Prodotti con quantità, unità, ripiano, tipologia, data di carico (default oggi), scadenza e note
 - Inserimento facilitato: l'app ricorda i prodotti già inseriti e propone nome, tipologia, posizione e scadenza abituale
-- Sulla riga di ogni prodotto: − / + per la quantità (a zero chiede conferma di eliminazione) ed elimina
+- Sulla riga di ogni prodotto (anche negli elenchi scaduti e in scadenza): ➡️ sposta in un altro contenitore e ripiano (con ricalcolo opzionale della scadenza), 😋 consumato, 🗑️ buttato; − / + per la quantità. Consumato e buttato finiscono in uno storico (`history`)
 - Link dell'app e invito completo (link + codice residenza) da copiare o condividere dalle impostazioni
-- Scadenza rapida con i pulsanti **+ Settimana** (7 giorni) e **+ Mese** (30 giorni); ogni tocco aggiunge altri giorni
-- Tipologie di alimenti (piatti pronti, carne, pesce, dolci, formaggi…) assegnabili ai tipi di dispositivo (frigo, freezer, dispensa); la lista è la stessa in tutte le tue residenze
-- Avvisi di scadenza dentro l'app (scaduti e in scadenza entro N giorni, configurabile)
-- Scorciatoia 🛒 sui prodotti scaduti: aggiunge alla spesa e, se vuoi, lo toglie dal frigo
+- Scadenza rapida con **+ 1 giorno**, **+ Settimana** e **+ Mese**; ogni tocco aggiunge altri giorni. Per i nuovi prodotti la scadenza si precompila con la durata della tipologia nel contenitore scelto
+- Tipologie di alimenti (piatti pronti, carne, pesce, dolci, formaggi…) assegnabili ai tipi di contenitore (frigo, freezer, dispensa), con la durata di conservazione per ciascun tipo (es. frigo 3 giorni, freezer 6 mesi); la lista è la stessa in tutte le tue residenze. Le durate di partenza sono indicative (es. carne: frigo 3 giorni, freezer 6 mesi) e si inizializzano una sola volta; poi le correggi dalle Impostazioni
+- Avvisi di scadenza dentro l'app (scaduti e in scadenza entro N giorni, configurabile nelle impostazioni generali dell'utente)
+- Scorciatoia 🛒 sui prodotti scaduti: aggiunge alla spesa e, se vuoi, lo toglie dal contenitore (registrato come buttato)
+- Esporta/importa in CSV la configurazione di una residenza (nome, contenitori con ripiani, tipologie con durate); l'import aggiunge e aggiorna per nome, non cancella nulla e non include i prodotti
 - Lista della spesa condivisa in tempo reale; dalla lista puoi spostare il prodotto acquistato nel frigo (📦)
 - Ogni residenza è condivisa con altre persone tramite codice invito; login Google ed email/password
 - Installabile sul telefono (PWA) e utilizzabile anche con connessione debole
@@ -61,17 +62,24 @@ In locale (`localhost`) l'app stampa in console un token di debug: registralo in
 ## Struttura dei dati (Firestore)
 
 ```
-users/{uid}                      → { homes: [familyId, …] }   (indice personale, non dà permessi)
+users/{uid}                      → { homes: [familyId, …], warnDays }   (indice e preferenze personali, non dà permessi)
 invites/{codice}                 → { familyId }
 families/{familyId}              → { name, ownerUid, inviteCode, warnDays }   (= una residenza)
   members/{uid}                  → { uid, joinCode, displayName }   (chi ha accesso)
   devices/{id}                   → { name, type: fridge|freezer|pantry, order, shelves: [{id, name}] }
-  categories/{id}                → { emoji, name, deviceIds: [] }   (vuoto = tutti i dispositivi)
-  items/{id}                     → { name, qty, unit, deviceId, shelfId, categoryId, expiry, notes }
+  categories/{id}                → { emoji, name, types: [], life: { fridge: {n, u: d|w|m|y}, … } }   (types vuoto = tutti i contenitori)
+  items/{id}                     → { name, qty, unit, deviceId, shelfId, categoryId, loaded, expiry, notes }
+  history/{id}                   → { name, qty, unit, categoryId, deviceId, outcome: consumed|discarded, by, at }
   shopping/{id}                  → { name, qty, done, addedBy }
 ```
 
+## Formato del CSV di configurazione
+
+Separatore `;`, codifica UTF-8. Una riga per elemento, colonna `sezione`: `residenza`, `contenitore` (`tipo` = fridge/freezer/pantry, `ripiani` separati da `|`) o `tipologia` (`emoji`, `disponibile_per` separati da `|`, `durata_frigo`/`durata_freezer`/`durata_dispensa` come `3d`, `2w`, `6m`, `1y`).
+
 ## Note e limiti noti
+
+- Lo storico (`history`) richiede le regole aggiornate: ripubblica `firestore.rules` dalla console Firebase. Senza, l'app funziona ma non lo registra.
 
 - Chi aveva già usato la prima versione viene migrato in automatico al primo accesso (serve aver pubblicato le nuove regole).
 - Avvisi solo dentro l'app: niente notifiche push (richiederebbero un invio lato server).

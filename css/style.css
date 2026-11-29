@@ -205,3 +205,16 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--brand-soft)
 .stepper span { min-width: 64px; text-align: center; font-weight: 600; font-size: .92rem; }
 .item .acts { display: flex; align-items: center; gap: 2px; }
 .code-box.small { font-size: .95rem; letter-spacing: 0; word-break: break-all; }
+
+.item .acts { flex-wrap: wrap; justify-content: flex-end; }
+.type-list { display: flex; flex-direction: column; gap: 8px; }
+.type-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 12px; padding: 6px 10px; }
+.type-row > label { display: flex; align-items: center; gap: 6px; font-size: .92rem; }
+.type-row .life { display: flex; gap: 6px; align-items: center; }
+.type-row .life input { width: 4.5rem; }
+.type-row .life select { width: auto; }
+.type-row:not(:has(input[type=checkbox]:checked)) .life { display: none; }
+.check-line { display: flex; align-items: center; gap: 8px; font-size: .92rem; margin-top: 6px; }
+.check-line[hidden] { display: none; }
+.list-row input[type=text] { flex: 1; min-width: 0; }
+.icon-btn.hot { background: var(--bad-soft); }

@@ -1,6 +1,6 @@
 // Service worker minimale: rende l'app installabile e veloce all'avvio.
 // I dati vivono in Firestore (che ha già la sua cache offline).
-const CACHE = 'frigo-shell-v2';
+const CACHE = 'frigo-shell-v3';
 const SHELL = [
   './',
   'index.html',

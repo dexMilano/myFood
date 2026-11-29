@@ -1,4 +1,4 @@
-// Frigo & Freezer — webapp mono-famiglia con Firebase (Auth + Firestore)
+// myFood — webapp per gestire frigo, freezer e dispense con Firebase (Auth + Firestore)
 import * as fb from './firebase.js';
 
 const { auth, db } = fb;
@@ -47,12 +47,25 @@ const fid = () => state.currentHomeId;
 const col = (name) => fb.collection(db, 'families', fid(), name);
 const devById = (id) => state.devices.find((d) => d.id === id);
 const catById = (id) => state.categories.find((c) => c.id === id);
-const warnDays = () => Number(state.family?.warnDays ?? 3);
+// Soglia "in scadenza": preferenza personale dell'utente (in mancanza, valore storico della residenza)
+const warnDays = () => Number(state.userDoc?.warnDays ?? state.family?.warnDays ?? 3);
+const LIFE_UNITS = { d: 'giorni', w: 'settimane', m: 'mesi', y: 'anni' };
+const lifeFor = (cat, type) => { const l = cat?.life?.[type]; return l && Number(l.n) > 0 && LIFE_UNITS[l.u] ? l : null; };
+const lifeText = (l) => `${l.n} ${Number(l.n) === 1 ? { d: 'giorno', w: 'settimana', m: 'mese', y: 'anno' }[l.u] : LIFE_UNITS[l.u]}`;
+function addLife(base, l) {
+  const d = new Date(base);
+  const n = Number(l.n);
+  if (l.u === 'd') d.setDate(d.getDate() + n);
+  else if (l.u === 'w') d.setDate(d.getDate() + 7 * n);
+  else if (l.u === 'm') d.setMonth(d.getMonth() + n);
+  else d.setFullYear(d.getFullYear() + n);
+  return d;
+}
 const userLabel = () => state.user?.displayName || (state.user?.email || '').split('@')[0] || 'Utente';
-const DEV = { fridge: { icon: '🧊', label: 'Frigo' }, freezer: { icon: '❄️', label: 'Freezer' }, pantry: { icon: '🗄️', label: 'Dispensa' } };
+const DEV = { fridge: { icon: '🧊', label: 'Frigo' }, freezer: { icon: '❄️', label: 'Freezer' }, pantry: { icon: '🚪', label: 'Dispensa' } };
 const devIcon = (d) => (DEV[d.type] || DEV.fridge).icon;
 const devLabel = (d) => (DEV[d.type] || DEV.fridge).label;
-// Una tipologia vale per tipi di dispositivo (frigo/freezer/dispensa), uguali in tutte le residenze. Vuoto = tutti.
+// Una tipologia vale per tipi di contenitore (frigo/freezer/dispensa), uguali in tutte le residenze. Vuoto = tutti.
 const catTypes = (c) => c.types ?? (c.deviceIds?.length ? [...new Set(c.deviceIds.map((id) => devById(id)?.type).filter(Boolean))] : []);
 const catsForDevice = (devId) => {
   const t = devById(devId)?.type;
@@ -120,7 +133,10 @@ function syncHomes() {
   else if (!ids.includes(cur)) { const saved = store.get('homeId'); cur = ids.includes(saved) ? saved : (ids[0] || null); }
   setCurrent(cur);
   const sig = ids.join(',');
-  if (sig && sig !== reconciledSig) { reconciledSig = sig; reconcileCategories(ids).catch((e) => console.warn('Allineamento tipologie non riuscito', e)); }
+  if (sig && sig !== reconciledSig) {
+    reconciledSig = sig;
+    applyDefaultLife(ids).then(() => reconcileCategories(ids)).catch((e) => console.warn('Allineamento tipologie non riuscito', e));
+  }
 }
 
 function setCurrent(id) {
@@ -181,7 +197,7 @@ function render() {
 
 /* ------------------------------------------------------------ views: auth */
 function viewSetup() {
-  return `<div class="auth"><div class="logo">🧊</div><h1>Frigo &amp; Freezer</h1>
+  return `<div class="auth"><div class="logo">🧊</div><h1>myFood</h1>
     <div class="notice">Manca la configurazione di Firebase. Apri <b>js/firebase-config.js</b> e incolla i dati del tuo progetto
     (la guida è nel README).</div></div>`;
 }
@@ -189,7 +205,7 @@ function viewSetup() {
 function viewAuth() {
   const reg = state.authMode === 'register';
   return `<div class="auth">
-    <div class="logo">🧊</div><h1>Frigo &amp; Freezer</h1>
+    <div class="logo">🧊</div><h1>myFood</h1>
     <p class="lead">Scadenze, ripiani e spesa, condivisi in famiglia.</p>
     <button class="btn google block" data-action="google">Continua con Google</button>
     ${navigator.standalone ? '<p class="muted small-text center" style="margin:8px 0 0">Se l\'accesso con Google non si apre, usa email e password.</p>' : ''}
@@ -210,7 +226,7 @@ function homeForms() {
       <h3>Crea una nuova residenza</h3>
       <form data-form="create-family" style="margin-top:10px">
         <div class="field"><label for="f-name">Nome (es. Casa, Casa al mare)</label><input id="f-name" type="text" name="name" value="${state.userDoc?.homes?.length ? '' : 'Casa nostra'}" required></div>
-        <button class="btn block" ${state.busy ? 'disabled' : ''}>Crea (frigo, freezer e dispensa pronti)</button>
+        <button class="btn block" ${state.busy ? 'disabled' : ''}>Crea (con contenitori pronti)</button>
       </form>
     </div>
     <div class="card">
@@ -307,9 +323,11 @@ function itemRow(it, showLoc, controls = false) {
     <div class="side">${expiryPill(it)}
       <div class="acts">
         ${expired
-          ? `<button class="btn small danger" data-action="item-expired" data-id="${id}">🛒 Alla spesa</button>`
+          ? `<button class="icon-btn hot" data-action="item-expired" data-id="${id}" title="Scaduto: aggiungi alla spesa" aria-label="Scaduto: aggiungi alla spesa">🛒</button>`
           : `<button class="icon-btn" data-action="item-shop" data-id="${id}" title="Aggiungi alla spesa" aria-label="Aggiungi alla spesa">🛒</button>`}
-        ${controls ? `<button class="icon-btn" data-action="item-del-row" data-id="${id}" title="Elimina prodotto" aria-label="Elimina prodotto">🗑️</button>` : ''}
+        <button class="icon-btn" data-action="item-move" data-id="${id}" title="Sposta in un altro contenitore" aria-label="Sposta">➡️</button>
+        <button class="icon-btn" data-action="item-eat" data-id="${id}" title="Consumato" aria-label="Consumato">😋</button>
+        <button class="icon-btn" data-action="item-del-row" data-id="${id}" title="Buttato" aria-label="Buttato">🗑️</button>
       </div>
     </div>
   </div>`;
@@ -337,14 +355,14 @@ function viewHome() {
       `<button class="chip ${id === state.currentHomeId ? 'active' : ''}" data-action="home-switch" data-id="${esc(id)}">🏠 ${esc(state.homeInfo[id]?.name || '…')}</button>`).join('')}
       <button class="chip small" data-action="home-new">＋ Residenza</button></div>`;
   return `${homeChips}
-    <div class="section-head"><h2>Dispositivi</h2><button class="btn small secondary" data-action="home-settings">⚙️ Gestisci residenza</button></div>
-    ${perDevice ? `<div class="dev-grid">${perDevice}</div>` : '<div class="empty">Nessun frigo, freezer o dispensa: aggiungili da “Gestisci residenza”.</div>'}
+    <div class="section-head"><h2>Contenitori</h2><button class="btn small secondary" data-action="home-settings">⚙️ Gestisci residenza</button></div>
+    ${perDevice ? `<div class="dev-grid">${perDevice}</div>` : '<div class="empty">Nessun contenitore: aggiungilo da “Gestisci residenza”.</div>'}
     ${block('Scaduti', expired)}${block('In scadenza', soon)}
     ${!expired.length && !soon.length ? '<div class="empty">✅ Niente da consumare con urgenza.</div>' : ''}`;
 }
 
 function viewStorage() {
-  if (!state.devices.length) return '<div class="empty">Nessun frigo, freezer o dispensa. Aggiungine uno da Residenza → Gestisci residenza.</div>';
+  if (!state.devices.length) return '<div class="empty">Nessun contenitore. Aggiungine uno da Residenza → Gestisci residenza.</div>';
   if (!devById(state.deviceId)) state.deviceId = state.devices[0].id;
   const dev = devById(state.deviceId);
   const q = state.search.trim().toLowerCase();
@@ -402,12 +420,14 @@ function viewHomeSettings() {
     <div class="section-title">Nome della residenza</div>
     <div class="card"><div class="field" style="margin:0"><label for="homename">Nome</label>
       <input id="homename" type="text" value="${esc(state.family.name)}"></div></div>
-    <div class="section-title">Frigo, freezer e dispense</div>
-    <div class="card">${devs || '<div class="muted">Nessun dispositivo</div>'}
-      <button class="btn secondary block" style="margin-top:10px" data-action="dev-new">+ Aggiungi frigo, freezer o dispensa</button></div>
-    <div class="section-title">Avvisi di scadenza</div>
-    <div class="card"><div class="field" style="margin:0"><label for="warn">Segnala i prodotti in scadenza entro (giorni)</label>
-      <input id="warn" type="number" min="0" max="30" value="${warnDays()}"></div></div>
+    <div class="section-title">Contenitori</div>
+    <div class="card">${devs || '<div class="muted">Nessun contenitore</div>'}
+      <button class="btn secondary block" style="margin-top:10px" data-action="dev-new">+ Aggiungi contenitore</button></div>
+    <div class="section-title">Esporta / importa configurazione</div>
+    <div class="card"><div class="muted small-text">File CSV con nome della residenza, contenitori con i loro ripiani e tipologie con le durate. I prodotti non sono inclusi. L'importazione aggiunge e aggiorna per nome, non cancella nulla.</div>
+      <div class="btns" style="margin-top:10px"><button class="btn secondary" style="flex:1" data-action="csv-export">⬇️ Esporta CSV</button>
+        <button class="btn secondary" style="flex:1" data-action="csv-import">⬆️ Importa CSV</button></div>
+      <input id="csv-file" type="file" accept=".csv,text/csv,text/plain" hidden></div>
     <div class="section-title">Condividi questa residenza</div>
     <div class="card"><div class="muted small-text">Dai questo codice a chi deve entrare in “${esc(state.family.name)}”:</div>
       <div class="code-box">${esc(state.family.inviteCode)}</div>
@@ -420,7 +440,7 @@ function viewHomeSettings() {
 function viewSettings() {
   const cats = state.categories.map((c) => {
     const ty = catTypes(c);
-    const where = ty.length ? ty.map((t) => DEV[t]?.label || t).join(', ') : 'tutti i dispositivi';
+    const where = ty.length ? ty.map((t) => { const l = lifeFor(c, t); return (DEV[t]?.label || t) + (l ? ` ${lifeText(l)}` : ''); }).join(' · ') : 'tutti i contenitori';
     return `<div class="list-row"><span style="font-size:1.4rem">${esc(c.emoji)}</span>
       <div class="grow"><b>${esc(c.name)}</b><div class="muted small-text">${esc(where)}</div></div>
       <button class="btn small secondary" data-action="cat-edit" data-id="${esc(c.id)}">Modifica</button></div>`;
@@ -432,7 +452,11 @@ function viewSettings() {
       <button class="btn small secondary" data-action="home-config" data-id="${esc(id)}">⚙️ Configura</button>
       <button class="icon-btn" data-action="home-leave" data-id="${esc(id)}" title="Rimuovi dalle mie residenze" aria-label="Rimuovi dalle mie residenze">🗑️</button></div>`;
   }).join('');
-  return `<div class="section-title">Tipologie di alimenti</div>
+  return `<div class="section-title">Avvisi di scadenza</div>
+    <div class="card"><div class="field" style="margin:0"><label for="warn">Segnala i prodotti in scadenza entro (giorni)</label>
+      <input id="warn" type="number" min="0" max="30" value="${warnDays()}"></div>
+      <div class="muted small-text" style="margin-top:6px">Vale per te, in tutte le residenze.</div></div>
+    <div class="section-title">Tipologie di alimenti</div>
     <div class="card">${cats || '<div class="muted">Nessuna tipologia</div>'}
       <button class="btn secondary block" style="margin-top:10px" data-action="cat-new">+ Aggiungi tipologia</button></div>
     <div class="section-title">Le mie residenze</div>
@@ -492,7 +516,10 @@ function applySuggestion(key) {
   if (e.deviceId && devById(e.deviceId)) form.querySelector('[name=deviceId]').value = e.deviceId;
   fillItemSelects(form, e.shelfId, e.categoryId);
   const exp = form.querySelector('[name=expiry]');
-  if (e.lifeDays && !exp.value) { const d = today0(); d.setDate(d.getDate() + e.lifeDays); exp.value = isoOf(d); }
+  if (e.lifeDays && (!exp.value || exp.dataset.auto === '1')) {
+    const d = form.elements.loaded.value ? parseISO(form.elements.loaded.value) : today0();
+    d.setDate(d.getDate() + e.lifeDays); exp.value = isoOf(d); exp.dataset.auto = '1';
+  } else autoExpiry(form);
   updateExpHint();
   renderSuggestions();
 }
@@ -508,7 +535,7 @@ async function rememberProduct(data) {
   const k = keyOf(data.name);
   if (!k) return;
   const prev = state.family?.catalog?.[k];
-  const days = data.expiry ? daysLeft(data.expiry) : null;
+  const days = data.expiry ? Math.round((parseISO(data.expiry) - (data.loaded ? parseISO(data.loaded) : today0())) / 86400000) : null;
   const entry = {
     name: data.name, qty: data.qty, unit: data.unit, categoryId: data.categoryId, deviceId: data.deviceId, shelfId: data.shelfId,
     lifeDays: days !== null && days > 0 ? days : (prev?.lifeDays ?? null), uses: (prev?.uses || 0) + 1, last: Date.now()
@@ -534,9 +561,13 @@ function itemModal(item = {}, opts = {}) {
         <div class="field"><label for="i-dev">Dove</label><select id="i-dev" name="deviceId">${state.devices.map((d) => `<option value="${esc(d.id)}" ${d.id === devId ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select></div>
         <div class="field"><label for="i-shelf">Ripiano</label><select id="i-shelf" name="shelfId"></select></div>
       </div>
-      <div class="field"><label for="i-exp">Scadenza</label>
-        <input id="i-exp" type="date" name="expiry" value="${esc(item.expiry || '')}">
+      <div class="row">
+        <div class="field"><label for="i-loaded">Data di carico</label><input id="i-loaded" type="date" name="loaded" value="${esc(item.loaded || isoOf(today0()))}"></div>
+        <div class="field"><label for="i-exp">Scadenza</label><input id="i-exp" type="date" name="expiry" value="${esc(item.expiry || '')}"></div>
+      </div>
+      <div class="field" style="margin-top:-6px">
         <div class="btns exp-btns">
+          <button type="button" class="btn small secondary" data-action="exp-add" data-days="1">+ 1 giorno</button>
           <button type="button" class="btn small secondary" data-action="exp-add" data-days="7">+ Settimana</button>
           <button type="button" class="btn small secondary" data-action="exp-add" data-days="30">+ Mese</button>
           <button type="button" class="btn small ghost" data-action="exp-clear">Azzera</button>
@@ -549,11 +580,66 @@ function itemModal(item = {}, opts = {}) {
       </div>
       ${isNew ? '' : `<div class="btns" style="margin-top:10px">
         <button type="button" class="btn secondary" data-action="item-shop" data-id="${esc(item.id)}">🛒 Alla spesa</button>
-        <button type="button" class="btn danger" data-action="item-delete" data-id="${esc(item.id)}">Elimina</button></div>`}
+        <button type="button" class="btn secondary" data-action="item-move" data-id="${esc(item.id)}">➡️ Sposta</button></div>
+        <div class="btns" style="margin-top:10px">
+        <button type="button" class="btn secondary" data-action="item-eat" data-id="${esc(item.id)}">😋 Consumato</button>
+        <button type="button" class="btn danger" data-action="item-del-row" data-id="${esc(item.id)}">🗑️ Buttato</button></div>
+        <div class="btns" style="margin-top:6px"><button type="button" class="btn ghost" data-action="item-delete" data-id="${esc(item.id)}">Elimina senza registrare (inserito per errore)</button></div>`}
     </form>`);
-  fillItemSelects($modal.querySelector('form'), item.shelfId, item.categoryId);
+  const form = $modal.querySelector('form');
+  fillItemSelects(form, item.shelfId, item.categoryId);
+  if (isNew) autoExpiry(form);
   updateExpHint();
   renderSuggestions();
+}
+
+// Nuovo prodotto: la scadenza si precompila con la durata della tipologia per il tipo di contenitore scelto
+function autoExpiry(form) {
+  if (form.dataset.id) return;
+  const exp = form.elements.expiry;
+  if (exp.value && exp.dataset.auto !== '1') return;
+  const l = lifeFor(catById(form.elements.categoryId.value), devById(form.elements.deviceId.value)?.type);
+  if (!l) { if (exp.dataset.auto === '1') { exp.value = ''; exp.dataset.auto = ''; } return; }
+  exp.value = isoOf(addLife(form.elements.loaded.value ? parseISO(form.elements.loaded.value) : today0(), l));
+  exp.dataset.auto = '1';
+  updateExpHint();
+}
+
+/* ------------------------------------------------- consumato / buttato / sposta */
+// Il prodotto esce dall'inventario; lo storico (consumato o buttato) è facoltativo e non blocca mai l'operazione
+async function removeItem(it, outcome) {
+  await fb.deleteDoc(fb.doc(col('items'), it.id));
+  fb.addDoc(col('history'), {
+    name: it.name, qty: it.qty ?? 0, unit: it.unit || '', categoryId: it.categoryId || '', deviceId: it.deviceId || '',
+    outcome, by: userLabel(), at: fb.serverTimestamp()
+  }).catch((e) => console.warn('Storico non registrato', e));
+  toast(outcome === 'consumed' ? 'Consumato 😋' : 'Buttato 🗑️');
+}
+
+function moveModal(it) {
+  const others = state.devices;
+  openModal(`<h2>Sposta “${esc(it.name)}”</h2>
+    <form data-form="move" data-id="${esc(it.id)}">
+      <div class="row">
+        <div class="field"><label for="m-dev">Contenitore</label><select id="m-dev" name="deviceId">${others.map((d) => `<option value="${esc(d.id)}" ${d.id === it.deviceId ? 'selected' : ''}>${devIcon(d)} ${esc(d.name)}</option>`).join('')}</select></div>
+        <div class="field"><label for="m-shelf">Ripiano</label><select id="m-shelf" name="shelfId"></select></div>
+      </div>
+      <label class="check-line" id="m-recalc-wrap" hidden><input type="checkbox" name="recalc" checked> <span id="m-recalc-text"></span></label>
+      <div class="btns" style="margin-top:12px"><button class="btn" style="flex:2">Sposta</button>
+        <button type="button" class="btn secondary" data-action="close">Annulla</button></div>
+    </form>`);
+  fillMoveForm($modal.querySelector('form'), it, true);
+}
+
+function fillMoveForm(form, it, first) {
+  const dev = devById(form.elements.deviceId.value);
+  const shelf = form.elements.shelfId;
+  const keep = first && dev?.id === it.deviceId ? it.shelfId : '';
+  shelf.innerHTML = (dev?.shelves || []).map((s) => `<option value="${esc(s.id)}" ${s.id === keep ? 'selected' : ''}>${esc(s.name)}</option>`).join('') || '<option value="">—</option>';
+  const l = lifeFor(catById(it.categoryId), dev?.type);
+  const wrap = document.getElementById('m-recalc-wrap');
+  wrap.hidden = !l || dev?.id === it.deviceId;
+  if (l) document.getElementById('m-recalc-text').textContent = `Aggiorna la scadenza a ${fmtDate(isoOf(addLife(today0(), l)))} (${lifeText(l)} da oggi in ${dev.name}); se la togli resta ${it.expiry ? fmtDate(it.expiry) : 'senza scadenza'}`;
 }
 
 function fillItemSelects(form, selShelf, selCat) {
@@ -570,25 +656,27 @@ function fillItemSelects(form, selShelf, selCat) {
 
 function shelfRow(s) {
   return `<div class="list-row" data-shelf="${esc(s.id)}"><input type="text" value="${esc(s.name)}" placeholder="Nome ripiano" aria-label="Nome ripiano">
+    <button type="button" class="icon-btn" data-action="shelf-up" aria-label="Sposta su" title="Sposta su">▲</button>
+    <button type="button" class="icon-btn" data-action="shelf-down" aria-label="Sposta giù" title="Sposta giù">▼</button>
     <button type="button" class="icon-btn" data-action="shelf-del" aria-label="Rimuovi ripiano">✕</button></div>`;
 }
 
 function deviceModal(dev) {
   const isNew = !dev;
   dev = dev || { name: '', type: 'fridge', shelves: [1, 2, 3].map((n) => ({ id: rid(), name: `Ripiano ${n}` })) };
-  openModal(`<h2>${isNew ? 'Nuovo dispositivo' : 'Modifica dispositivo'}</h2>
+  openModal(`<h2>${isNew ? 'Nuovo contenitore' : 'Modifica contenitore'}</h2>
     <form data-form="device" data-id="${esc(dev.id || '')}">
       <div class="field"><label for="d-name">Nome</label><input id="d-name" type="text" name="name" value="${esc(dev.name)}" required placeholder="es. Frigo cucina"></div>
       <div class="field"><label for="d-type">Tipo</label><select id="d-type" name="type">
         <option value="fridge" ${dev.type === 'fridge' ? 'selected' : ''}>Frigo</option>
         <option value="freezer" ${dev.type === 'freezer' ? 'selected' : ''}>Freezer</option>
         <option value="pantry" ${dev.type === 'pantry' ? 'selected' : ''}>Dispensa / mobile</option></select></div>
-      <div class="field"><label>Ripiani / cassetti (dall'alto verso il basso)</label>
+      <div class="field"><label>Ripiani / cassetti (dall'alto verso il basso, usa ▲▼ per riordinarli)</label>
         <div id="shelf-list">${(dev.shelves || []).map(shelfRow).join('')}</div>
         <button type="button" class="btn small secondary" data-action="shelf-add" style="align-self:flex-start">+ Ripiano</button></div>
       <div class="btns"><button class="btn" style="flex:2">Salva</button>
         <button type="button" class="btn secondary" data-action="close">Annulla</button></div>
-      ${isNew ? '' : `<div class="btns" style="margin-top:10px"><button type="button" class="btn danger" data-action="dev-delete" data-id="${esc(dev.id)}">Elimina dispositivo</button></div>`}
+      ${isNew ? '' : `<div class="btns" style="margin-top:10px"><button type="button" class="btn danger" data-action="dev-delete" data-id="${esc(dev.id)}">Elimina contenitore</button></div>`}
     </form>`);
 }
 
@@ -600,9 +688,12 @@ function categoryModal(cat) {
     <form data-form="category" data-id="${esc(cat.id || '')}">
       <div class="row"><div class="field" style="flex:1"><label for="c-emoji">Emoji</label><input id="c-emoji" type="text" name="emoji" value="${esc(cat.emoji)}" maxlength="4" required></div>
         <div class="field" style="flex:3"><label for="c-name">Nome</label><input id="c-name" type="text" name="name" value="${esc(cat.name)}" required placeholder="es. Formaggi"></div></div>
-      <div class="field"><label>Disponibile per</label>
-        <div class="check-grid">${Object.entries(DEV).map(([t, v]) => `<label><input type="checkbox" name="types" value="${t}" ${ty.includes(t) ? 'checked' : ''}> ${v.icon} ${v.label}</label>`).join('')}</div>
-        <span class="muted small-text">Nessuna selezione = tutti i dispositivi. La lista delle tipologie è la stessa in tutte le tue residenze.</span></div>
+      <div class="field"><label>Disponibile per e durata di conservazione</label>
+        <div class="type-list">${Object.entries(DEV).map(([t, v]) => { const l = cat.life?.[t] || {}; return `<div class="type-row">
+          <label><input type="checkbox" name="types" value="${t}" ${ty.includes(t) ? 'checked' : ''}> ${v.icon} ${v.label}</label>
+          <span class="life"><input type="number" name="life_n_${t}" min="0" max="999" step="1" inputmode="numeric" placeholder="—" value="${l.n || ''}" aria-label="Durata in ${v.label}">
+            <select name="life_u_${t}" aria-label="Unità di durata in ${v.label}">${Object.entries(LIFE_UNITS).map(([u, n]) => `<option value="${u}" ${(l.u || 'd') === u ? 'selected' : ''}>${n}</option>`).join('')}</select></span></div>`; }).join('')}</div>
+        <span class="muted small-text">Spunta i contenitori in cui questa tipologia è ammessa; per ciascuno puoi indicare quanto dura (es. frigo 3 giorni, freezer 6 mesi): la scadenza dei nuovi prodotti si precompila da qui. Nessuna spunta = tutti i contenitori, senza durata. La lista è la stessa in tutte le tue residenze.</span></div>
       <div class="btns"><button class="btn" style="flex:2">Salva</button>
         <button type="button" class="btn secondary" data-action="close">Annulla</button></div>
       ${isNew ? '' : `<div class="btns" style="margin-top:10px"><button type="button" class="btn danger" data-action="cat-delete" data-id="${esc(cat.id)}">Elimina tipologia</button></div>`}
@@ -633,7 +724,7 @@ async function copyText(text, msg) {
 }
 
 function inviteText() {
-  return `Ti invito in "${state.family.name}" su Frigo & Freezer.\n1) Apri ${appUrl()}\n2) Accedi e scegli "Entra con un codice"\n3) Codice residenza: ${state.family.inviteCode}`;
+  return `Ti invito in "${state.family.name}" su myFood.\n1) Apri ${appUrl()}\n2) Accedi e scegli "Entra con un codice"\n3) Codice residenza: ${state.family.inviteCode}`;
 }
 
 async function shareText(title, text) {
@@ -654,12 +745,36 @@ function genCode() {
   return Array.from({ length: 6 }, () => a[Math.floor(Math.random() * a.length)]).join('');
 }
 
+// Durate di conservazione di partenza (valori indicativi): l'utente le corregge dalle Impostazioni.
+// Valgono solo per i contenitori ammessi dalla tipologia.
+const DEFAULT_LIFE = {
+  'piatti pronti': { fridge: [3, 'd'], freezer: [3, 'm'] }, carne: { fridge: [3, 'd'], freezer: [6, 'm'] }, pesce: { fridge: [2, 'd'], freezer: [3, 'm'] },
+  dolci: { fridge: [4, 'd'], freezer: [3, 'm'], pantry: [5, 'd'] }, verdura: { fridge: [5, 'd'], freezer: [8, 'm'] },
+  formaggi: { fridge: [2, 'w'] }, latticini: { fridge: [1, 'w'] }, bevande: { fridge: [2, 'w'], pantry: [6, 'm'] }, gelati: { freezer: [3, 'm'] },
+  'pasta e cereali': { pantry: [12, 'm'] }, conserve: { pantry: [2, 'y'] }, snack: { pantry: [3, 'm'] }
+};
+function defaultLife(name, types) {
+  const d = DEFAULT_LIFE[nz(name)] || {};
+  return Object.fromEntries(Object.entries(d).filter(([t]) => (types || []).includes(t)).map(([t, [n, u]]) => [t, { n, u }]));
+}
+
 const DEFAULT_CATS = [
   ['🍱', 'Piatti pronti', ['fridge', 'freezer']], ['🥩', 'Carne', ['fridge', 'freezer']], ['🐟', 'Pesce', ['fridge', 'freezer']],
   ['🍰', 'Dolci', ['fridge', 'freezer', 'pantry']], ['🥬', 'Verdura', ['fridge', 'freezer']], ['🧀', 'Formaggi', ['fridge']],
   ['🥛', 'Latticini', ['fridge']], ['🥤', 'Bevande', ['fridge', 'pantry']], ['🍦', 'Gelati', ['freezer']],
   ['🍝', 'Pasta e cereali', ['pantry']], ['🥫', 'Conserve', ['pantry']], ['🍪', 'Snack', ['pantry']], ['📦', 'Altro', []]
-].map(([emoji, name, types]) => ({ emoji, name, types }));
+].map(([emoji, name, types]) => ({ emoji, name, types, life: defaultLife(name, types) }));
+
+// Tipologie create prima che esistessero le durate (campo "life" assente): si inizializzano una volta, poi sono dell'utente
+async function applyDefaultLife(ids) {
+  const data = await loadAllCategories(ids);
+  for (const h of Object.keys(data)) {
+    for (const c of data[h].cats.filter((x) => x.life === undefined)) {
+      const life = defaultLife(c.name, typesIn(c, data[h].devs));
+      await fb.updateDoc(fb.doc(db, 'families', h, 'categories', c.id), { life });
+    }
+  }
+}
 
 // --- Tipologie comuni a tutte le residenze dell'utente (allineate per nome)
 async function loadAllCategories(ids) {
@@ -678,7 +793,7 @@ const typesIn = (c, devs) => c.types ?? (c.deviceIds?.length ? [...new Set(c.dev
 async function createCategoryIn(h, v, takenIds) {
   const id = 'n_' + keyOf(v.name);
   const ref = takenIds?.has(id) ? fb.doc(fb.collection(db, 'families', h, 'categories')) : fb.doc(db, 'families', h, 'categories', id);
-  await fb.setDoc(ref, { emoji: v.emoji, name: v.name, types: v.types });
+  await fb.setDoc(ref, { emoji: v.emoji, name: v.name, types: v.types, life: v.life || {} });
 }
 
 // Aggiunge a ogni residenza le tipologie che hanno le altre (confronto per nome)
@@ -690,7 +805,7 @@ async function reconcileCategories(ids) {
   const union = new Map();
   homes.forEach((h) => data[h].cats.forEach((c) => {
     const k = nz(c.name);
-    if (k && !union.has(k)) union.set(k, { emoji: c.emoji, name: c.name, types: typesIn(c, data[h].devs) });
+    if (k && !union.has(k)) union.set(k, { emoji: c.emoji, name: c.name, types: typesIn(c, data[h].devs), life: c.life || {} });
   }));
   for (const h of homes) {
     const have = new Set(data[h].cats.map((c) => nz(c.name)));
@@ -705,7 +820,8 @@ async function saveCategoryEverywhere(vals, old, curId) {
   const lookup = nz(old?.name ?? vals.name);
   for (const h of Object.keys(data)) {
     const match = (h === state.currentHomeId && curId) ? data[h].cats.find((c) => c.id === curId) : data[h].cats.find((c) => nz(c.name) === lookup);
-    if (match) await fb.setDoc(fb.doc(db, 'families', h, 'categories', match.id), { emoji: vals.emoji, name: vals.name, types: vals.types }, { merge: true });
+    // niente merge: così le durate tolte dal modulo vengono davvero cancellate
+    if (match) await fb.setDoc(fb.doc(db, 'families', h, 'categories', match.id), { emoji: vals.emoji, name: vals.name, types: vals.types, life: vals.life || {} });
     else await createCategoryIn(h, vals, new Set(data[h].cats.map((c) => c.id)));
   }
 }
@@ -724,7 +840,7 @@ async function createHome(name) {
   await fb.setDoc(famRef, { name, ownerUid: uid, inviteCode: code, warnDays: 3, createdAt: fb.serverTimestamp() });
   await fb.setDoc(fb.doc(db, 'invites', code), { familyId: famRef.id, createdAt: fb.serverTimestamp() });
   await fb.setDoc(fb.doc(db, 'families', famRef.id, 'members', uid), { uid, joinCode: code, displayName: userLabel() });
-  // dispositivi e tipologie di partenza
+  // contenitori e tipologie di partenza
   const batch = fb.writeBatch(db);
   const base = (n) => fb.collection(db, 'families', famRef.id, n);
   const mk = (n, type, order, shelves) => {
@@ -737,9 +853,9 @@ async function createHome(name) {
   const pa = mk('Dispensa', 'pantry', 2, ['Ripiano 1', 'Ripiano 2', 'Ripiano 3']);
   // stesse tipologie delle altre residenze (o quelle di partenza se è la prima)
   const baseCats = state.categories.length
-    ? state.categories.map((c) => ({ emoji: c.emoji, name: c.name, types: catTypes(c) }))
+    ? state.categories.map((c) => ({ emoji: c.emoji, name: c.name, types: catTypes(c), life: c.life || {} }))
     : DEFAULT_CATS;
-  baseCats.forEach((c) => batch.set(fb.doc(base('categories'), 'n_' + keyOf(c.name)), { emoji: c.emoji, name: c.name, types: c.types }));
+  baseCats.forEach((c) => batch.set(fb.doc(base('categories'), 'n_' + keyOf(c.name)), { emoji: c.emoji, name: c.name, types: c.types, life: c.life || {} }));
   await batch.commit();
   state.wantHome = famRef.id;
   await fb.setDoc(fb.doc(db, 'users', uid), { homes: fb.arrayUnion(famRef.id) }, { merge: true });
@@ -765,6 +881,99 @@ async function leaveHome(id) {
   delete state.homeInfo[id];
   await fb.setDoc(fb.doc(db, 'users', uid), { homes: fb.arrayRemove(id) }, { merge: true });
   await fb.deleteDoc(fb.doc(db, 'families', id, 'members', uid));
+}
+
+/* ------------------------------------------------ CSV: configurazione residenza */
+const CSV_HEAD = ['sezione', 'nome', 'tipo', 'ripiani', 'emoji', 'disponibile_per', 'durata_frigo', 'durata_freezer', 'durata_dispensa'];
+const TYPE_KEYS = Object.keys(DEV);
+const TYPE_ALIAS = { frigo: 'fridge', fridge: 'fridge', freezer: 'freezer', congelatore: 'freezer', dispensa: 'pantry', pantry: 'pantry' };
+
+const csvCell = (v) => {
+  let t = String(v ?? '');
+  if (/^[=+\-@]/.test(t)) t = "'" + t; // evita che i fogli di calcolo lo leggano come formula
+  return /[";\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
+};
+const lifeCode = (l) => (l ? `${l.n}${l.u}` : '');
+const parseLife = (t) => { const m = String(t || '').trim().toLowerCase().match(/^(\d{1,3})\s*([dwmy])$/); return m ? { n: Number(m[1]), u: m[2] } : null; };
+
+function configToCsv() {
+  const rows = [CSV_HEAD, ['residenza', state.family.name]];
+  state.devices.forEach((d) => rows.push(['contenitore', d.name, d.type, (d.shelves || []).map((x) => x.name).join('|')]));
+  state.categories.forEach((c) => rows.push(['tipologia', c.name, '', '', c.emoji, catTypes(c).join('|'), ...TYPE_KEYS.map((t) => lifeCode(lifeFor(c, t) && c.life[t]))]));
+  return '\ufeff' + rows.map((r) => r.map(csvCell).join(';')).join('\r\n') + '\r\n';
+}
+
+function exportConfig() {
+  const blob = new Blob([configToCsv()], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `myFood-${keyOf(state.family.name) || 'residenza'}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  toast('CSV esportato');
+}
+
+function parseCsv(text) {
+  text = text.replace(/^\ufeff/, '');
+  const first = text.split(/\r?\n/, 1)[0];
+  const delim = (first.match(/;/g) || []).length >= (first.match(/,/g) || []).length ? ';' : ',';
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === delim) { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); cell = ''; rows.push(row); row = []; }
+    else cell += ch;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((c) => c.trim()));
+}
+
+async function importConfig(file) {
+  if (file.size > 300000) throw new Error('File troppo grande per una configurazione.');
+  const rows = parseCsv(await file.text());
+  if (rows.length > 600) throw new Error('Troppe righe nel file.');
+  const head = rows.shift()?.map((h) => nz(h)) || [];
+  const idx = (n) => head.indexOf(n);
+  if (idx('sezione') < 0 || idx('nome') < 0) throw new Error('Il file non sembra una configurazione myFood (mancano le colonne “sezione” e “nome”).');
+  const get = (r, n) => { const v = (r[idx(n)] ?? '').trim(); return /^'[=+\-@]/.test(v) ? v.slice(1) : v; };
+  let homeName = null; const devs = [], cats = [], skipped = [];
+  rows.forEach((r, i) => {
+    const sec = nz(get(r, 'sezione')), name = get(r, 'nome').slice(0, 60);
+    if (!name) return;
+    if (sec === 'residenza') homeName = name;
+    else if (sec === 'contenitore') {
+      const type = TYPE_ALIAS[nz(get(r, 'tipo'))];
+      if (!type) { skipped.push(`riga ${i + 2}: tipo non valido`); return; }
+      const shelves = get(r, 'ripiani').split('|').map((x) => x.trim().slice(0, 60)).filter(Boolean).slice(0, 40);
+      devs.push({ name, type, shelves });
+    } else if (sec === 'tipologia') {
+      const types = get(r, 'disponibile_per').split('|').map((x) => TYPE_ALIAS[nz(x)]).filter(Boolean);
+      const life = {};
+      TYPE_KEYS.forEach((t) => { const l = parseLife(get(r, `durata_${nz(DEV[t].label)}`)); if (l && types.includes(t)) life[t] = l; });
+      cats.push({ emoji: (get(r, 'emoji') || '🍽️').slice(0, 8), name, types: [...new Set(types)], life });
+    } else skipped.push(`riga ${i + 2}: sezione sconosciuta`);
+  });
+  if (!devs.length && !cats.length && !homeName) throw new Error('Nessun dato riconosciuto nel file.');
+  const msg = `Importare in "${state.family.name}":\n• ${devs.length} contenitori (esistenti aggiornati per nome)\n• ${cats.length} tipologie (valide in tutte le tue residenze)`
+    + (homeName && homeName !== state.family.name ? `\n• nome residenza → "${homeName}"` : '')
+    + (skipped.length ? `\n\nSaltate ${skipped.length} righe (${skipped.slice(0, 3).join('; ')})` : '') + '\n\nNon viene cancellato nulla. Procedere?';
+  if (!confirm(msg)) return;
+  if (homeName && homeName !== state.family.name) await fb.updateDoc(fb.doc(db, 'families', fid()), { name: homeName });
+  let order = state.devices.length;
+  for (const d of devs) {
+    const ex = state.devices.find((x) => nz(x.name) === nz(d.name));
+    if (ex) {
+      // ripiani riconosciuti per nome: mantengono l'id, quindi i prodotti restano dove sono; quelli non nel file restano in coda
+      const old = ex.shelves || [];
+      const merged = d.shelves.map((n) => old.find((s) => nz(s.name) === nz(n)) || { id: rid(), name: n });
+      old.forEach((s) => { if (!merged.some((m) => m.id === s.id)) merged.push(s); });
+      await fb.updateDoc(fb.doc(col('devices'), ex.id), { type: d.type, shelves: merged });
+    } else await fb.addDoc(col('devices'), { name: d.name, type: d.type, order: order++, shelves: d.shelves.map((n) => ({ id: rid(), name: n })) });
+  }
+  for (const c of cats) await saveCategoryEverywhere(c, null, null);
+  toast('Configurazione importata ✔️');
 }
 
 function homeModal() {
@@ -802,7 +1011,7 @@ async function onClick(e) {
         if (!it) break;
         const next = Math.round(((Number(it.qty) || 0) + (a === 'qty-inc' ? stepOf(it) : -stepOf(it))) * 100) / 100;
         if (next <= 0) {
-          if (confirm(`La quantità arriva a zero.\nEliminare "${it.name}"?`)) { await fb.deleteDoc(fb.doc(col('items'), id)); toast('Eliminato'); }
+          if (confirm(`La quantità arriva a zero.\nSegnare "${it.name}" come consumato 😋?`)) await removeItem(it, 'consumed');
           break;
         }
         await fb.updateDoc(fb.doc(col('items'), id), { qty: next, updatedAt: fb.serverTimestamp() });
@@ -810,20 +1019,27 @@ async function onClick(e) {
       }
       case 'item-del-row': {
         const it = state.items.find((i) => i.id === id);
-        if (it && confirm(`Eliminare "${it.name}"?`)) { await fb.deleteDoc(fb.doc(col('items'), id)); toast('Eliminato'); }
+        if (it && confirm(`Buttare "${it.name}"?`)) { await removeItem(it, 'discarded'); closeModal(); }
         break;
       }
+      case 'item-eat': {
+        const it = state.items.find((i) => i.id === id);
+        if (it && confirm(`Segnare "${it.name}" come consumato 😋?`)) { await removeItem(it, 'consumed'); closeModal(); }
+        break;
+      }
+      case 'item-move': { const it = state.items.find((i) => i.id === id); if (it) moveModal(it); break; }
       case 'copy-link': await copyText(appUrl(), 'Link copiato'); break;
-      case 'share-link': await shareText('Frigo & Freezer', appUrl()); break;
-      case 'share-invite': await shareText('Invito a Frigo & Freezer', inviteText()); break;
+      case 'share-link': await shareText('myFood', appUrl()); break;
+      case 'share-invite': await shareText('Invito a myFood', inviteText()); break;
       case 'home-config': setCurrent(id); state.view = 'homesettings'; render(); window.scrollTo(0, 0); break;
       case 'exp-add': {
         const f = document.getElementById('i-exp');
-        const d = f.value ? parseISO(f.value) : today0();
+        const lo = document.getElementById('i-loaded');
+        const d = f.value ? parseISO(f.value) : (lo && lo.value ? parseISO(lo.value) : today0());
         d.setDate(d.getDate() + Number(el.dataset.days));
-        f.value = isoOf(d); updateExpHint(); break;
+        f.value = isoOf(d); f.dataset.auto = ''; updateExpHint(); break;
       }
-      case 'exp-clear': document.getElementById('i-exp').value = ''; updateExpHint(); break;
+      case 'exp-clear': { const f = document.getElementById('i-exp'); f.value = ''; f.dataset.auto = ''; updateExpHint(); break; }
       case 'home-new': homeModal(); break;
       case 'home-settings': state.view = 'homesettings'; render(); window.scrollTo(0, 0); break;
       case 'back-home': state.view = 'home'; render(); window.scrollTo(0, 0); break;
@@ -839,11 +1055,11 @@ async function onClick(e) {
         const it = state.items.find((i) => i.id === id);
         if (!it) break;
         await addToShopping(it.name);
-        if (confirm(`Aggiunto alla spesa.\nVuoi anche rimuovere "${it.name}" da frigo/freezer?`)) await fb.deleteDoc(fb.doc(col('items'), id));
+        if (confirm(`Aggiunto alla spesa.\nVuoi anche toglierlo dal contenitore e segnarlo come buttato?`)) await removeItem(it, 'discarded');
         break;
       }
       case 'item-delete':
-        if (confirm('Eliminare questo prodotto?')) { await fb.deleteDoc(fb.doc(col('items'), id)); closeModal(); toast('Eliminato'); }
+        if (confirm('Eliminare questo prodotto senza registrarlo nello storico?')) { await fb.deleteDoc(fb.doc(col('items'), id)); closeModal(); toast('Eliminato'); }
         break;
 
       case 'shop-toggle': await fb.updateDoc(fb.doc(col('shopping'), id), { done: el.checked }); break;
@@ -859,9 +1075,17 @@ async function onClick(e) {
       case 'dev-edit': deviceModal(devById(id)); break;
       case 'shelf-add': document.getElementById('shelf-list').insertAdjacentHTML('beforeend', shelfRow({ id: rid(), name: '' })); break;
       case 'shelf-del': el.closest('[data-shelf]').remove(); break;
+      case 'shelf-up': case 'shelf-down': {
+        const row = el.closest('[data-shelf]');
+        const other = a === 'shelf-up' ? row.previousElementSibling : row.nextElementSibling;
+        if (other) { if (a === 'shelf-up') other.before(row); else other.after(row); row.querySelector(`[data-action=${a}]`).focus(); }
+        break;
+      }
+      case 'csv-export': exportConfig(); break;
+      case 'csv-import': document.getElementById('csv-file').click(); break;
       case 'dev-delete': {
         const n = state.items.filter((i) => i.deviceId === id).length;
-        if (!confirm(`Eliminare il dispositivo${n ? ` e i suoi ${n} prodotti` : ''}?`)) break;
+        if (!confirm(`Eliminare il contenitore${n ? ` e i suoi ${n} prodotti` : ''}?`)) break;
         const b = fb.writeBatch(db);
         state.items.filter((i) => i.deviceId === id).forEach((i) => b.delete(fb.doc(col('items'), i.id)));
         b.delete(fb.doc(col('devices'), id));
@@ -917,7 +1141,7 @@ async function onSubmit(e) {
         const data = {
           name: fd.get('name').trim(), qty: Number(fd.get('qty')) || 0, unit: fd.get('unit'),
           deviceId: fd.get('deviceId'), shelfId: fd.get('shelfId') || '', categoryId: fd.get('categoryId') || '',
-          expiry: fd.get('expiry') || '', notes: fd.get('notes').trim(), updatedAt: fb.serverTimestamp()
+          loaded: fd.get('loaded') || '', expiry: fd.get('expiry') || '', notes: fd.get('notes').trim(), updatedAt: fb.serverTimestamp()
         };
         if (id) await fb.updateDoc(fb.doc(col('items'), id), data);
         else {
@@ -928,6 +1152,15 @@ async function onSubmit(e) {
         state.deviceId = data.deviceId;
         closeModal(); toast('Salvato ✔️'); break;
       }
+      case 'move': {
+        const it = state.items.find((i) => i.id === id);
+        if (!it) break;
+        const upd = { deviceId: fd.get('deviceId'), shelfId: fd.get('shelfId') || '', updatedAt: fb.serverTimestamp() };
+        const l = lifeFor(catById(it.categoryId), devById(upd.deviceId)?.type);
+        if (fd.get('recalc') && l && upd.deviceId !== it.deviceId) upd.expiry = isoOf(addLife(today0(), l));
+        await fb.updateDoc(fb.doc(col('items'), id), upd);
+        closeModal(); toast(`Spostato in ${devById(upd.deviceId)?.name || 'altro contenitore'}`); break;
+      }
       case 'device': {
         const shelves = [...form.querySelectorAll('[data-shelf]')]
           .map((r) => ({ id: r.dataset.shelf, name: r.querySelector('input').value.trim() })).filter((s) => s.name);
@@ -937,7 +1170,10 @@ async function onSubmit(e) {
         closeModal(); break;
       }
       case 'category': {
-        const vals = { emoji: fd.get('emoji').trim(), name: fd.get('name').trim(), types: fd.getAll('types') };
+        const types = fd.getAll('types');
+        const life = {};
+        types.forEach((t) => { const n = Math.round(Number(fd.get(`life_n_${t}`))); if (n > 0) life[t] = { n, u: fd.get(`life_u_${t}`) }; });
+        const vals = { emoji: fd.get('emoji').trim(), name: fd.get('name').trim(), types, life };
         await saveCategoryEverywhere(vals, id ? catById(id) : null, id);
         closeModal(); toast('Tipologia salvata in tutte le residenze'); break;
       }
@@ -953,7 +1189,14 @@ function onInput(e) {
 
 async function onChange(e) {
   const t = e.target;
-  if (t.id === 'i-exp') { updateExpHint(); return; }
+  if (t.id === 'i-exp') { t.dataset.auto = ''; updateExpHint(); return; }
+  if (t.id === 'i-loaded' || t.id === 'i-cat') { autoExpiry(t.closest('form')); return; }
+  if (t.name === 'deviceId' && t.closest('form[data-form=move]')) { const f = t.closest('form'); fillMoveForm(f, state.items.find((i) => i.id === f.dataset.id)); return; }
+  if (t.id === 'csv-file') {
+    const f = t.files?.[0]; t.value = '';
+    if (f) { try { await importConfig(f); } catch (err) { console.error(err); toast(err.message || 'Importazione non riuscita'); } }
+    return;
+  }
   if (t.id === 'catfilter') { state.catFilter = t.value; render(); return; }
   if (t.id === 'homename') {
     const v = t.value.trim();
@@ -962,10 +1205,10 @@ async function onChange(e) {
   }
   if (t.id === 'warn') {
     const v = Math.max(0, Math.min(30, Number(t.value) || 0));
-    try { await fb.updateDoc(fb.doc(db, 'families', fid()), { warnDays: v }); toast('Salvato'); } catch (err) { toast('Operazione non riuscita'); }
+    try { await fb.setDoc(fb.doc(db, 'users', state.user.uid), { warnDays: v }, { merge: true }); toast('Salvato'); } catch (err) { toast('Operazione non riuscita'); }
     return;
   }
-  if (t.name === 'deviceId' && t.closest('form[data-form=item]')) fillItemSelects(t.closest('form'));
+  if (t.name === 'deviceId' && t.closest('form[data-form=item]')) { const f = t.closest('form'); fillItemSelects(f); autoExpiry(f); }
 }
 
 document.addEventListener('click', onClick);
