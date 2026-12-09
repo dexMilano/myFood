@@ -9,12 +9,13 @@ Nessun build: HTML + CSS + JavaScript puro. Dati e login su Firebase, hosting su
 - Più residenze per ogni utente (es. casa e casa al mare), ciascuna con i suoi contenitori, cibi e spesa
 - Prodotti con quantità, unità, ripiano, tipologia, data di carico (default oggi), scadenza e note
 - Inserimento facilitato: l'app ricorda i prodotti già inseriti e propone nome, tipologia, posizione e scadenza abituale
-- Sulla riga di ogni prodotto (anche negli elenchi scaduti e in scadenza): ➡️ sposta in un altro contenitore e ripiano (con ricalcolo opzionale della scadenza), 😋 consumato, 🗑️ buttato; − / + per la quantità. Consumato e buttato finiscono in uno storico (`history`)
+- Sulla riga di ogni prodotto (anche negli elenchi scaduti e in scadenza): ➡️ sposta in un altro contenitore e ripiano (con ricalcolo opzionale della scadenza), 😋 consumato, 🗑️ buttato, tutti con quantità a scelta (default: tutta; il resto resta dov'è, e lo spostamento si somma allo stesso prodotto già presente a destinazione); − / + per la quantità. Consumato e buttato finiscono in uno storico (`history`)
 - Link dell'app e invito completo (link + codice residenza) da copiare o condividere dalle impostazioni
 - Scadenza rapida con **+ 1 giorno**, **+ Settimana** e **+ Mese**; ogni tocco aggiunge altri giorni. Per i nuovi prodotti la scadenza si precompila con la durata della tipologia nel contenitore scelto
 - Tipologie di alimenti (piatti pronti, carne, pesce, dolci, formaggi…) assegnabili ai tipi di contenitore (frigo, freezer, dispensa), con la durata di conservazione per ciascun tipo (es. frigo 3 giorni, freezer 6 mesi); la lista è la stessa in tutte le tue residenze. Le durate di partenza sono indicative (es. carne: frigo 3 giorni, freezer 6 mesi) e si inizializzano una sola volta; poi le correggi dalle Impostazioni
+- Vista a tessere (predefinita) per i ripiani pieni: 4 prodotti per riga in verticale, più in orizzontale. Ogni tessera mostra nome e quantità; sfondo rosso se scaduto, arancio se in scadenza. Toccandola si apre la scheda con scadenza, quantità, note e azioni (Sposta, Consuma, Butta, Alla spesa, Modifica). Interruttore lista/tessere in alto; scaduti e in scadenza sempre per primi
 - Avvisi di scadenza dentro l'app (scaduti e in scadenza entro N giorni, configurabile nelle impostazioni generali dell'utente)
-- Scorciatoia 🛒 sui prodotti scaduti: aggiunge alla spesa e, se vuoi, lo toglie dal contenitore (registrato come buttato)
+- Scorciatoia 🛒 sui prodotti scaduti: aggiunge alla spesa, senza togliere nulla dal contenitore (per quello usi 🗑️ o 😋)
 - Esporta/importa in CSV la configurazione di una residenza (nome, contenitori con ripiani, tipologie con durate); l'import aggiunge e aggiorna per nome, non cancella nulla e non include i prodotti
 - Lista della spesa condivisa in tempo reale; dalla lista puoi spostare il prodotto acquistato nel frigo (📦)
 - Ogni residenza è condivisa con altre persone tramite codice invito; login Google ed email/password

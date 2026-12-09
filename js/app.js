@@ -36,7 +36,8 @@ const state = {
   user: null, userDoc: undefined, homeInfo: {}, currentHomeId: null, wantHome: null,
   get family() { return this.homeInfo[this.currentHomeId] || null; },
   devices: [], categories: [], items: [], shopping: [],
-  view: 'home', deviceId: null, search: '', catFilter: '',
+  view: 'home', deviceId: null, search: '', catFilter: '', sheetId: null,
+  layout: (() => { try { return localStorage.getItem('myfood-layout') === 'list' ? 'list' : 'grid'; } catch (_) { return 'grid'; } })(),
   authMode: 'login', authErr: '', busy: false, onbErr: ''
 };
 let unsubs = [];       // listener dei dati della famiglia
@@ -188,6 +189,11 @@ function render() {
   else if (!state.family) $app.innerHTML = '<p class="loading">Caricamento residenza…</p>';
   else $app.innerHTML = viewMain();
 
+  if (state.sheetId) {
+    const m = $modal.querySelector('.modal');
+    const it = state.items.find((i) => i.id === state.sheetId);
+    if (!it) closeModal(); else if (m) m.innerHTML = sheetHtml(it);
+  }
   window.scrollTo(0, scrollY);
   if (focusInfo) {
     const el = document.getElementById(focusInfo.id);
@@ -333,6 +339,57 @@ function itemRow(it, showLoc, controls = false) {
   </div>`;
 }
 
+// Tessera compatta: sfondo rosso = scaduto, arancione = in scadenza; i dettagli stanno nella scheda
+function tileState(it) {
+  const d = daysLeft(it.expiry);
+  if (d === null) return '';
+  if (d < 0 || d === 0) return 'exp';
+  return d <= warnDays() ? 'soon' : '';
+}
+function tileQty(it) {
+  if (!(Number(it.qty) > 0)) return '';
+  return !it.unit || it.unit === 'pz' ? `×${fmtNum(it.qty)}` : `${fmtNum(it.qty)} ${it.unit}`;
+}
+function itemTile(it) {
+  const cat = catById(it.categoryId);
+  const st = tileState(it);
+  const label = `${it.name}${tileQty(it) ? ', ' + tileQty(it) : ''}${st === 'exp' ? ', scaduto' : st === 'soon' ? ', in scadenza' : ''}`;
+  return `<button type="button" class="tile ${st}" data-action="item-open" data-id="${esc(it.id)}" aria-label="${esc(label)}">
+    <span class="t-top"><span class="t-emoji">${cat ? esc(cat.emoji) : '🍽️'}</span><span class="t-qty">${esc(tileQty(it))}</span></span>
+    <span class="t-name">${esc(it.name)}</span></button>`;
+}
+
+// Scheda del prodotto: dettagli e azioni (si aggiorna da sola quando il prodotto cambia)
+function sheetHtml(it) {
+  const cat = catById(it.categoryId), dev = devById(it.deviceId);
+  const shelf = dev?.shelves?.find((x) => x.id === it.shelfId);
+  const id = esc(it.id), st = tileState(it);
+  const qty = Number(it.qty) > 0 ? `${fmtNum(it.qty)} ${it.unit || ''}`.trim() : '0';
+  return `<div class="sheet-head ${st}"><div class="t-emoji big">${cat ? esc(cat.emoji) : '🍽️'}</div>
+      <div class="grow"><h2>${esc(it.name)}</h2><div class="sheet-sub">${[cat?.name, dev ? dev.name + (shelf ? ' · ' + shelf.name : '') : ''].filter(Boolean).map(esc).join(' · ')}</div></div></div>
+    <div class="sheet-rows">
+      <div><span>Scadenza</span><b>${expiryPill(it)}${it.expiry ? ` <span class="muted small-text">${fmtDate(it.expiry)}</span>` : ''}</b></div>
+      ${it.loaded ? `<div><span>Caricato il</span><b>${fmtDate(it.loaded)}</b></div>` : ''}
+      <div><span>Quantità</span><div class="stepper">
+        <button type="button" data-action="qty-dec" data-id="${id}" aria-label="Diminuisci quantità">−</button><span>${esc(qty)}</span>
+        <button type="button" data-action="qty-inc" data-id="${id}" aria-label="Aumenta quantità">+</button></div></div>
+      ${it.notes ? `<div><span>Note</span><b>${esc(it.notes)}</b></div>` : ''}
+    </div>
+    <div class="btns one-line" style="margin-top:12px">
+      <button type="button" class="btn secondary" data-action="item-move" data-id="${id}">➡️ Sposta</button>
+      <button type="button" class="btn secondary" data-action="item-eat" data-id="${id}">😋 Consuma</button>
+      <button type="button" class="btn danger" data-action="item-del-row" data-id="${id}">🗑️ Butta</button></div>
+    <div class="btns" style="margin-top:8px">
+      <button type="button" class="btn ghost" data-action="item-shop" data-id="${id}">🛒 Alla spesa</button>
+      <button type="button" class="btn ghost" data-action="item-edit" data-id="${id}">✏️ Modifica</button>
+      <button type="button" class="btn ghost" data-action="close">Chiudi</button></div>`;
+}
+function itemSheet(it) {
+  if (!it) return;
+  openModal(sheetHtml(it));
+  state.sheetId = it.id;
+}
+
 function viewHome() {
   const { expired, soon } = alertItems();
   const block = (title, list) => list.length
@@ -370,7 +427,8 @@ function viewStorage() {
   let items = state.items.filter((i) => i.deviceId === dev.id);
   if (q) items = items.filter((i) => i.name.toLowerCase().includes(q));
   if (state.catFilter) items = items.filter((i) => i.categoryId === state.catFilter);
-  const byExp = (a, b) => (a.expiry || '9999').localeCompare(b.expiry || '9999') || a.name.localeCompare(b.name, 'it');
+  const rank = (i) => (tileState(i) === 'exp' ? 0 : tileState(i) === 'soon' ? 1 : 2);
+  const byExp = (a, b) => rank(a) - rank(b) || (a.expiry || '9999').localeCompare(b.expiry || '9999') || a.name.localeCompare(b.name, 'it');
   const filtering = q || state.catFilter;
 
   const shelfIds = new Set((dev.shelves || []).map((s) => s.id));
@@ -381,13 +439,18 @@ function viewStorage() {
   const cls = dev.type === 'fridge' ? '' : dev.type;
   const shelvesHtml = groups.filter((g) => !filtering || g.items.length).map((g) => `
     <div class="shelf"><div class="shelf-head"><h3>${esc(g.name)}</h3><span class="count">${g.items.length} prodott${g.items.length === 1 ? 'o' : 'i'}</span></div>
-    <div class="shelf-box ${cls}">${g.items.length ? g.items.map((i) => itemRow(i, false, true)).join('') : '<div class="empty">Vuoto</div>'}</div></div>`).join('');
+    <div class="shelf-box ${cls}">${g.items.length
+      ? (state.layout === 'grid' ? `<div class="tiles">${g.items.map(itemTile).join('')}</div>` : g.items.map((i) => itemRow(i, false, true)).join(''))
+      : '<div class="empty">Vuoto</div>'}</div></div>`).join('');
 
   return `<div class="chips">${state.devices.map((d) =>
       `<button class="chip ${d.type} ${d.id === dev.id ? 'active' : ''}" data-action="set-device" data-id="${esc(d.id)}">${devIcon(d)} ${esc(d.name)}</button>`).join('')}</div>
     <div class="row" style="margin:4px 0 6px">
       <input id="search" type="search" placeholder="Cerca prodotto…" value="${esc(state.search)}" style="flex:2">
       <select id="catfilter" style="flex:1"><option value="">Tutte</option>${cats.map((c) => `<option value="${esc(c.id)}" ${c.id === state.catFilter ? 'selected' : ''}>${esc(c.emoji)} ${esc(c.name)}</option>`).join('')}</select>
+      <div class="seg" role="group" aria-label="Vista">
+        <button type="button" class="${state.layout === 'grid' ? 'active' : ''}" data-action="layout" data-l="grid" aria-label="Vista a tessere" title="Tessere">▦</button>
+        <button type="button" class="${state.layout === 'list' ? 'active' : ''}" data-action="layout" data-l="list" aria-label="Vista a elenco" title="Elenco">☰</button></div>
     </div>
     ${shelvesHtml || '<div class="empty">Nessun risultato.</div>'}`;
 }
@@ -473,8 +536,8 @@ function viewSettings() {
 }
 
 /* ---------------------------------------------------------------- modals */
-function openModal(html) { $modal.innerHTML = `<div class="overlay"><div class="modal" role="dialog" aria-modal="true">${html}</div></div>`; }
-function closeModal() { $modal.innerHTML = ''; }
+function openModal(html) { state.sheetId = null; $modal.innerHTML = `<div class="overlay"><div class="modal" role="dialog" aria-modal="true">${html}</div></div>`; }
+function closeModal() { state.sheetId = null; $modal.innerHTML = ''; }
 
 // Prodotti già inseriti in passato (memoria della residenza + prodotti presenti)
 function knownProducts() {
@@ -582,8 +645,8 @@ function itemModal(item = {}, opts = {}) {
         <button type="button" class="btn secondary" data-action="item-shop" data-id="${esc(item.id)}">🛒 Alla spesa</button>
         <button type="button" class="btn secondary" data-action="item-move" data-id="${esc(item.id)}">➡️ Sposta</button></div>
         <div class="btns" style="margin-top:10px">
-        <button type="button" class="btn secondary" data-action="item-eat" data-id="${esc(item.id)}">😋 Consumato</button>
-        <button type="button" class="btn danger" data-action="item-del-row" data-id="${esc(item.id)}">🗑️ Buttato</button></div>
+        <button type="button" class="btn secondary" data-action="item-eat" data-id="${esc(item.id)}">😋 Consuma</button>
+        <button type="button" class="btn danger" data-action="item-del-row" data-id="${esc(item.id)}">🗑️ Butta</button></div>
         <div class="btns" style="margin-top:6px"><button type="button" class="btn ghost" data-action="item-delete" data-id="${esc(item.id)}">Elimina senza registrare (inserito per errore)</button></div>`}
     </form>`);
   const form = $modal.querySelector('form');
@@ -606,14 +669,49 @@ function autoExpiry(form) {
 }
 
 /* ------------------------------------------------- consumato / buttato / sposta */
-// Il prodotto esce dall'inventario; lo storico (consumato o buttato) è facoltativo e non blocca mai l'operazione
-async function removeItem(it, outcome) {
-  await fb.deleteDoc(fb.doc(col('items'), it.id));
-  fb.addDoc(col('history'), {
-    name: it.name, qty: it.qty ?? 0, unit: it.unit || '', categoryId: it.categoryId || '', deviceId: it.deviceId || '',
-    outcome, by: userLabel(), at: fb.serverTimestamp()
-  }).catch((e) => console.warn('Storico non registrato', e));
-  toast(outcome === 'consumed' ? 'Consumato 😋' : 'Buttato 🗑️');
+// Il prodotto (o una parte) esce dall'inventario. outcome: consumed | discarded | delete (nessuna registrazione).
+// Se la quantità è inferiore a quella presente, il resto resta dov'è. Lo storico non blocca mai l'operazione.
+const qtyText = (it, q) => `${fmtNum(q)} ${it.unit || ''}`.trim();
+const QTY_MODES = {
+  consumed: { title: 'Consumato 😋', ok: 'Segna come consumato', toast: 'Consumato 😋' },
+  discarded: { title: 'Buttato 🗑️', ok: 'Segna come buttato', toast: 'Buttato 🗑️' },
+  delete: { title: 'Elimina senza registrare', ok: 'Elimina', toast: 'Eliminato' }
+};
+
+async function removeItem(it, outcome, q = it.qty) {
+  q = Number(q);
+  const total = Number(it.qty) || 0;
+  const all = !(total > 0) || q >= total;
+  if (all) await fb.deleteDoc(fb.doc(col('items'), it.id));
+  else await fb.updateDoc(fb.doc(col('items'), it.id), { qty: Math.round((total - q) * 100) / 100, updatedAt: fb.serverTimestamp() });
+  if (outcome !== 'delete') {
+    fb.addDoc(col('history'), {
+      name: it.name, qty: all ? total : q, unit: it.unit || '', categoryId: it.categoryId || '', deviceId: it.deviceId || '',
+      outcome, by: userLabel(), at: fb.serverTimestamp()
+    }).catch((e) => console.warn('Storico non registrato', e));
+  }
+  toast(`${QTY_MODES[outcome].toast}${all ? '' : ` · ${qtyText(it, q)}`}`);
+}
+
+// Chiede quanta quantità è coinvolta (default: tutta). Con quantità 1 o meno basta una conferma.
+function askRemove(it, mode) {
+  const m = QTY_MODES[mode];
+  if (!((Number(it.qty) || 0) > 1)) {
+    const txt = { consumed: `Segnare "${it.name}" come consumato 😋?`, discarded: `Buttare "${it.name}"?`, delete: `Eliminare "${it.name}" senza registrarlo nello storico?` }[mode];
+    if (!confirm(txt)) return;
+    removeItem(it, mode).then(closeModal).catch((err) => { console.error(err); toast('Operazione non riuscita'); });
+    return;
+  }
+  openModal(`<h2>${m.title}</h2>
+    <form data-form="qtyact" data-id="${esc(it.id)}" data-mode="${mode}">
+      <p class="muted" style="margin:0 0 10px">${esc(it.name)}: ci sono ${esc(qtyText(it, it.qty))}</p>
+      <div class="field"><label for="q-qty">Quantità (${esc(it.unit || 'pz')})</label>
+        <input id="q-qty" type="number" name="qty" min="0" max="${esc(it.qty)}" step="any" inputmode="decimal" value="${esc(it.qty)}" required></div>
+      <div class="muted small-text">Se indichi meno di ${esc(fmtNum(it.qty))}, il resto resta dov'è.</div>
+      <div class="btns" style="margin-top:12px"><button class="btn ${mode === 'discarded' ? 'danger' : ''}" style="flex:2">${m.ok}</button>
+        <button type="button" class="btn secondary" data-action="close">Annulla</button></div>
+    </form>`);
+  const f = document.getElementById('q-qty'); f.focus(); f.select();
 }
 
 function moveModal(it) {
@@ -624,6 +722,9 @@ function moveModal(it) {
         <div class="field"><label for="m-dev">Contenitore</label><select id="m-dev" name="deviceId">${others.map((d) => `<option value="${esc(d.id)}" ${d.id === it.deviceId ? 'selected' : ''}>${devIcon(d)} ${esc(d.name)}</option>`).join('')}</select></div>
         <div class="field"><label for="m-shelf">Ripiano</label><select id="m-shelf" name="shelfId"></select></div>
       </div>
+      ${(Number(it.qty) || 0) > 1 ? `<div class="field"><label for="m-qty">Quantità da spostare (${esc(it.unit || 'pz')}) — ce ne sono ${esc(fmtNum(it.qty))}</label>
+        <input id="m-qty" type="number" name="qty" min="0" max="${esc(it.qty)}" step="any" inputmode="decimal" value="${esc(it.qty)}" required>
+        <span class="muted small-text">Se ne sposti meno, il resto resta dov'è.</span></div>` : ''}
       <label class="check-line" id="m-recalc-wrap" hidden><input type="checkbox" name="recalc" checked> <span id="m-recalc-text"></span></label>
       <div class="btns" style="margin-top:12px"><button class="btn" style="flex:2">Sposta</button>
         <button type="button" class="btn secondary" data-action="close">Annulla</button></div>
@@ -1017,16 +1118,8 @@ async function onClick(e) {
         await fb.updateDoc(fb.doc(col('items'), id), { qty: next, updatedAt: fb.serverTimestamp() });
         break;
       }
-      case 'item-del-row': {
-        const it = state.items.find((i) => i.id === id);
-        if (it && confirm(`Buttare "${it.name}"?`)) { await removeItem(it, 'discarded'); closeModal(); }
-        break;
-      }
-      case 'item-eat': {
-        const it = state.items.find((i) => i.id === id);
-        if (it && confirm(`Segnare "${it.name}" come consumato 😋?`)) { await removeItem(it, 'consumed'); closeModal(); }
-        break;
-      }
+      case 'item-del-row': { const it = state.items.find((i) => i.id === id); if (it) askRemove(it, 'discarded'); break; }
+      case 'item-eat': { const it = state.items.find((i) => i.id === id); if (it) askRemove(it, 'consumed'); break; }
       case 'item-move': { const it = state.items.find((i) => i.id === id); if (it) moveModal(it); break; }
       case 'copy-link': await copyText(appUrl(), 'Link copiato'); break;
       case 'share-link': await shareText('myFood', appUrl()); break;
@@ -1050,17 +1143,14 @@ async function onClick(e) {
 
       case 'item-new': itemModal(); break;
       case 'item-edit': itemModal(state.items.find((i) => i.id === id)); break;
+      case 'item-open': itemSheet(state.items.find((i) => i.id === id)); break;
+      case 'layout':
+        state.layout = el.dataset.l === 'list' ? 'list' : 'grid';
+        try { localStorage.setItem('myfood-layout', state.layout); } catch (_) { /* facoltativo */ }
+        render(); break;
       case 'item-shop': { const it = state.items.find((i) => i.id === id); if (it) await addToShopping(it.name); break; }
-      case 'item-expired': {
-        const it = state.items.find((i) => i.id === id);
-        if (!it) break;
-        await addToShopping(it.name);
-        if (confirm(`Aggiunto alla spesa.\nVuoi anche toglierlo dal contenitore e segnarlo come buttato?`)) await removeItem(it, 'discarded');
-        break;
-      }
-      case 'item-delete':
-        if (confirm('Eliminare questo prodotto senza registrarlo nello storico?')) { await fb.deleteDoc(fb.doc(col('items'), id)); closeModal(); toast('Eliminato'); }
-        break;
+      case 'item-expired': { const it = state.items.find((i) => i.id === id); if (it) await addToShopping(it.name); break; }
+      case 'item-delete': { const it = state.items.find((i) => i.id === id); if (it) askRemove(it, 'delete'); break; }
 
       case 'shop-toggle': await fb.updateDoc(fb.doc(col('shopping'), id), { done: el.checked }); break;
       case 'shop-del': await fb.deleteDoc(fb.doc(col('shopping'), id)); break;
@@ -1152,14 +1242,39 @@ async function onSubmit(e) {
         state.deviceId = data.deviceId;
         closeModal(); toast('Salvato ✔️'); break;
       }
+      case 'qtyact': {
+        const it = state.items.find((i) => i.id === id);
+        if (!it) break;
+        const q = Number(fd.get('qty'));
+        if (!(q > 0) || q > Number(it.qty)) { toast(`Indica una quantità tra 0 e ${fmtNum(it.qty)}`); break; }
+        await removeItem(it, form.dataset.mode, q);
+        closeModal(); break;
+      }
       case 'move': {
         const it = state.items.find((i) => i.id === id);
         if (!it) break;
-        const upd = { deviceId: fd.get('deviceId'), shelfId: fd.get('shelfId') || '', updatedAt: fb.serverTimestamp() };
-        const l = lifeFor(catById(it.categoryId), devById(upd.deviceId)?.type);
-        if (fd.get('recalc') && l && upd.deviceId !== it.deviceId) upd.expiry = isoOf(addLife(today0(), l));
-        await fb.updateDoc(fb.doc(col('items'), id), upd);
-        closeModal(); toast(`Spostato in ${devById(upd.deviceId)?.name || 'altro contenitore'}`); break;
+        const total = Number(it.qty) || 0;
+        const q = fd.get('qty') === null ? total : Number(fd.get('qty'));
+        if (!(q > 0) || q > total) { toast(`Indica una quantità tra 0 e ${fmtNum(total)}`); break; }
+        const dest = { deviceId: fd.get('deviceId'), shelfId: fd.get('shelfId') || '' };
+        const l = lifeFor(catById(it.categoryId), devById(dest.deviceId)?.type);
+        const expiry = fd.get('recalc') && l && dest.deviceId !== it.deviceId ? isoOf(addLife(today0(), l)) : (it.expiry || '');
+        const all = q >= total;
+        if (all && dest.deviceId === it.deviceId && dest.shelfId === (it.shelfId || '') && expiry === (it.expiry || '')) { closeModal(); break; }
+        // se a destinazione c'è già lo stesso prodotto (stesso ripiano, unità, tipologia, carico e scadenza) le quantità si sommano
+        const twin = state.items.find((x) => x.id !== it.id && x.deviceId === dest.deviceId && (x.shelfId || '') === dest.shelfId && nz(x.name) === nz(it.name)
+          && (x.unit || '') === (it.unit || '') && (x.categoryId || '') === (it.categoryId || '') && (x.expiry || '') === expiry && (x.loaded || '') === (it.loaded || ''));
+        const b = fb.writeBatch(db);
+        const now = fb.serverTimestamp();
+        if (twin) b.update(fb.doc(col('items'), twin.id), { qty: Math.round(((Number(twin.qty) || 0) + q) * 100) / 100, updatedAt: now });
+        else if (!all) {
+          const { id: _id, createdAt: _c, updatedAt: _u, ...rest } = it;
+          b.set(fb.doc(col('items')), { ...rest, qty: q, ...dest, expiry, createdAt: now, updatedAt: now });
+        }
+        if (all) { if (twin) b.delete(fb.doc(col('items'), it.id)); else b.update(fb.doc(col('items'), it.id), { ...dest, expiry, updatedAt: now }); }
+        else b.update(fb.doc(col('items'), it.id), { qty: Math.round((total - q) * 100) / 100, updatedAt: now });
+        await b.commit();
+        closeModal(); toast(`Spostato in ${devById(dest.deviceId)?.name || 'altro contenitore'}${all ? '' : ` · ${qtyText(it, q)}`}`); break;
       }
       case 'device': {
         const shelves = [...form.querySelectorAll('[data-shelf]')]
